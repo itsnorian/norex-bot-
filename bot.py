@@ -316,6 +316,40 @@ class TicketPanel(discord.ui.View):
         await report_interaction_error(interaction, error)
 
 
+class LegacyTicketPanel(discord.ui.View):
+    def __init__(self, bot: "NeroxBot") -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+        for category_key, (category_name, emoji) in CATEGORIES.items():
+            button = discord.ui.Button(
+                label=category_name,
+                emoji=emoji,
+                style=discord.ButtonStyle.primary,
+                custom_id=f"nerox:ticket:open:{category_key}",
+            )
+
+            async def callback(
+                interaction: discord.Interaction, key: str = category_key
+            ) -> None:
+                if interaction.guild is None:
+                    await interaction.response.send_message(
+                        "Dieses Panel funktioniert nur auf dem Server.", ephemeral=True
+                    )
+                    return
+                await interaction.response.send_modal(TicketModal(self.bot, key))
+
+            button.callback = callback
+            self.add_item(button)
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[discord.ui.View],
+    ) -> None:
+        await report_interaction_error(interaction, error)
+
+
 class TicketCategorySelect(discord.ui.Select):
     def __init__(self, bot: "NeroxBot") -> None:
         self.bot = bot
@@ -337,6 +371,7 @@ class TicketCategorySelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        logger.info("Ticket-Kategorie ausgewählt (Interaktion %s)", interaction.id)
         if interaction.guild is None:
             await interaction.response.send_message(
                 "Dieses Panel funktioniert nur auf dem Server.", ephemeral=True
@@ -669,13 +704,24 @@ class NeroxBot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
         self.panel_view = TicketPanel(self)
+        self.legacy_panel_view = LegacyTicketPanel(self)
         self.ticket_controls = TicketControls(self)
         self._synced_guild_id: int | None = None
 
     async def setup_hook(self) -> None:
         store.initialize()
         self.add_view(self.panel_view)
+        self.add_view(self.legacy_panel_view)
         self.add_view(self.ticket_controls)
+
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        if interaction.type is discord.InteractionType.component:
+            custom_id = (interaction.data or {}).get("custom_id", "unbekannt")
+            logger.info(
+                "Komponenten-Interaktion empfangen: custom_id=%s interaction_id=%s",
+                custom_id,
+                interaction.id,
+            )
 
     async def create_ticket_channel(
         self,
