@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -17,6 +18,7 @@ STAFF_ROLE_ID = 1580250287354937515
 DATABASE_PATH = Path(__file__).with_name("tickets.sqlite3")
 BASE_DIR = Path(__file__).resolve().parent
 STAFF_CALL_INTERVAL = 60 * 60
+PANEL_HANDLER_FALLBACK_DELAY = 0.5
 
 CATEGORIES = {
     "support": ("Support", "🎫"),
@@ -732,6 +734,46 @@ class NeroxBot(discord.Client):
                 custom_id,
                 interaction.id,
             )
+            if interaction.type is discord.InteractionType.component:
+                asyncio.create_task(
+                    self._fallback_ticket_panel_interaction(interaction),
+                    name=f"ticket-panel-fallback-{interaction.id}",
+                )
+
+    async def _fallback_ticket_panel_interaction(
+        self, interaction: discord.Interaction
+    ) -> None:
+        await asyncio.sleep(PANEL_HANDLER_FALLBACK_DELAY)
+        if interaction.response.is_done():
+            return
+
+        data = interaction.data or {}
+        custom_id = data.get("custom_id", "")
+        category_key: str | None = None
+        if custom_id == "nerox:ticket:category":
+            values = data.get("values", [])
+            if values:
+                category_key = values[0]
+        elif custom_id.startswith("nerox:ticket:open:"):
+            category_key = custom_id.removeprefix("nerox:ticket:open:")
+
+        if category_key not in CATEGORIES:
+            return
+
+        logger.warning(
+            "Panel-View hat Interaktion %s nicht beantwortet; "
+            "verwende Ticket-Fallback für Kategorie %s",
+            interaction.id,
+            category_key,
+        )
+        try:
+            await self.open_ticket(interaction, category_key)
+        except Exception as error:
+            logger.exception(
+                "Ticket-Fallback für Interaktion %s ist fehlgeschlagen",
+                interaction.id,
+            )
+            await report_interaction_error(interaction, error)
 
     async def create_ticket_channel(
         self,
