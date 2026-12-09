@@ -5,6 +5,7 @@ import re
 import sqlite3
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterator
 
@@ -19,6 +20,12 @@ DATABASE_PATH = Path(__file__).with_name("tickets.sqlite3")
 BASE_DIR = Path(__file__).resolve().parent
 STAFF_CALL_INTERVAL = 60 * 60
 INTERACTION_ROUTER_DELAY = 0.25
+CLEAR_MAX_MESSAGES = 1000
+CLEAR_BATCH_SIZE = 100
+CLEAR_BATCH_INTERVAL = 20
+DISCORD_BULK_DELETE_MAX_AGE = timedelta(days=14)
+CLEAR_LOCK = asyncio.Lock()
+CLEAR_LAST_BATCH_AT: float | None = None
 
 CATEGORIES = {
     "support": ("Support", "🎫"),
@@ -207,6 +214,41 @@ class TicketStore:
 
 
 store = TicketStore()
+
+
+async def delete_recent_messages(
+    channel: discord.TextChannel,
+    amount: int,
+    *,
+    now: datetime | None = None,
+) -> int:
+    now = now or discord.utils.utcnow()
+    cutoff = now - DISCORD_BULK_DELETE_MAX_AGE
+    messages = [
+        message
+        async for message in channel.history(limit=amount, after=cutoff)
+        if message.created_at >= cutoff
+    ]
+
+    global CLEAR_LAST_BATCH_AT
+    deleted = 0
+    batches = [
+        messages[index : index + CLEAR_BATCH_SIZE]
+        for index in range(0, len(messages), CLEAR_BATCH_SIZE)
+    ]
+    async with CLEAR_LOCK:
+        for batch in batches:
+            if CLEAR_LAST_BATCH_AT is not None:
+                wait = CLEAR_BATCH_INTERVAL - (time.monotonic() - CLEAR_LAST_BATCH_AT)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+            if len(batch) == 1:
+                await batch[0].delete(reason="Administrator used /clear")
+            else:
+                await channel.delete_messages(batch, reason="Administrator used /clear")
+            deleted += len(batch)
+            CLEAR_LAST_BATCH_AT = time.monotonic()
+    return deleted
 
 
 def is_staff(member: discord.Member) -> bool:
@@ -998,6 +1040,74 @@ async def ticket_panel(interaction: discord.Interaction) -> None:
         return
     await interaction.followup.send(
         f"Das Ticket-Panel ist aktuell in {channel.mention}.", ephemeral=True
+    )
+
+
+@bot.tree.command(
+    name="clear",
+    description="Löscht bis zu 1000 Nachrichten der letzten 14 Tage aus diesem Kanal.",
+)
+@app_commands.default_permissions(administrator=True)
+async def clear_messages(
+    interaction: discord.Interaction,
+    amount: app_commands.Range[int, 1, CLEAR_MAX_MESSAGES],
+) -> None:
+    if (
+        interaction.guild is None
+        or not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        await interaction.response.send_message(
+            "Diesen Befehl dürfen nur Server-Administratoren verwenden.",
+            ephemeral=True,
+        )
+        return
+    if not isinstance(interaction.channel, discord.TextChannel):
+        await interaction.response.send_message(
+            "Verwende `/clear` in einem normalen Textkanal.",
+            ephemeral=True,
+        )
+        return
+
+    bot_member = interaction.guild.me
+    if bot_member is None or not interaction.channel.permissions_for(
+        bot_member
+    ).manage_messages:
+        await interaction.response.send_message(
+            "Dem Bot fehlt in diesem Kanal die Berechtigung „Nachrichten verwalten“.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    logger.info(
+        "Administrator %s startete /clear für bis zu %s Nachrichten in Kanal %s",
+        interaction.user.id,
+        amount,
+        interaction.channel.id,
+    )
+    try:
+        deleted = await delete_recent_messages(interaction.channel, amount)
+    except discord.Forbidden:
+        logger.exception("Keine Berechtigung zum Löschen in Kanal %s", interaction.channel.id)
+        await interaction.followup.send(
+            "Der Bot darf Nachrichten in diesem Kanal nicht löschen.",
+            ephemeral=True,
+        )
+        return
+    except discord.HTTPException:
+        logger.exception("Fehler beim Löschen von Nachrichten in Kanal %s", interaction.channel.id)
+        await interaction.followup.send(
+            "Discord hat das Löschen abgelehnt. Bitte prüfe die Bot-Rechte "
+            "und versuche es später erneut.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.followup.send(
+        f"🧹 {deleted} Nachricht(en) gelöscht. "
+        "Es werden nur Nachrichten der letzten 14 Tage berücksichtigt.",
+        ephemeral=True,
     )
 
 

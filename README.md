@@ -9,8 +9,9 @@ funktionieren.
 1. Installiere Python 3.10 oder neuer.
 2. Erstelle im Discord Developer Portal einen Bot und aktiviere ihn mit den
    Berechtigungen **Manage Channels**, **View Channels**, **Send Messages**,
-   **Read Message History**, **Embed Links** und **Mention @everyone, @here, and
-   All Roles**. Aktiviere den `bot`- und `applications.commands`-Scope beim Einladen.
+   **Read Message History**, **Manage Messages**, **Embed Links** und **Mention
+   @everyone, @here, and All Roles**. Aktiviere den `bot`- und
+   `applications.commands`-Scope beim Einladen.
 3. Benenne den Bot im Developer Portal `nerox | bot` und lade ihn auf den Nerox-SMP-Server ein.
 4. Erstelle eine `.env`-Datei neben `bot.py` und trage dort
    `DISCORD_TOKEN=DEIN_NEUER_TOKEN` ein. Die vorhandene Token-Datei wird nicht
@@ -46,6 +47,10 @@ Benachrichtigung.
 - Der Ersteller kann das Team erst nach einer Stunde und anschließend höchstens
   einmal pro Stunde rufen.
 - `/ticket-panel` aktualisiert das Panel; der Befehl ist auf die Team-Rolle beschränkt.
+- `/clear amount:100` löscht für Administratoren bis zu 1.000 Nachrichten aus
+  dem aktuellen Textkanal. Es werden höchstens 100 Nachrichten in jedem
+  20-Sekunden-Zeitraum gelöscht. Discord erlaubt Massenlöschungen nur für
+  Nachrichten der letzten 14 Tage; ältere bleiben bestehen.
 - Panel-Nachricht, Ticketstatus und Ruf-Cooldown bleiben bei Neustarts erhalten.
 
 Die Bot-Rolle muss in der Server-Rollenliste über der Team-Rolle stehen, wenn
