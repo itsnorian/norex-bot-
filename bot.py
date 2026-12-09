@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -17,6 +18,7 @@ STAFF_ROLE_ID = 1580250287354937515
 DATABASE_PATH = Path(__file__).with_name("tickets.sqlite3")
 BASE_DIR = Path(__file__).resolve().parent
 STAFF_CALL_INTERVAL = 60 * 60
+INTERACTION_ACK_TIMEOUT = 2.0
 
 CATEGORIES = {
     "support": ("Support", "🎫"),
@@ -715,11 +717,45 @@ class NeroxBot(discord.Client):
         self.add_view(self.ticket_controls)
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
-        if interaction.type is discord.InteractionType.component:
-            custom_id = (interaction.data or {}).get("custom_id", "unbekannt")
+        if interaction.type in (
+            discord.InteractionType.application_command,
+            discord.InteractionType.component,
+            discord.InteractionType.modal_submit,
+        ):
+            custom_id = (interaction.data or {}).get("custom_id", "-")
             logger.info(
-                "Komponenten-Interaktion empfangen: custom_id=%s interaction_id=%s",
+                "Interaktion empfangen: type=%s custom_id=%s interaction_id=%s",
+                interaction.type.name,
                 custom_id,
+                interaction.id,
+            )
+            asyncio.create_task(
+                self._acknowledge_unhandled_interaction(interaction),
+                name=f"interaction-ack-watchdog-{interaction.id}",
+            )
+
+    async def _acknowledge_unhandled_interaction(
+        self, interaction: discord.Interaction
+    ) -> None:
+        await asyncio.sleep(INTERACTION_ACK_TIMEOUT)
+        if interaction.response.is_done():
+            return
+
+        logger.error(
+            "Interaktion blieb unbeantwortet; sende Ersatzantwort (type=%s custom_id=%s id=%s)",
+            interaction.type.name,
+            (interaction.data or {}).get("custom_id", "-"),
+            interaction.id,
+        )
+        try:
+            await interaction.response.send_message(
+                "Die Aktion hat zu lange gedauert und wurde nicht abgeschlossen. "
+                "Bitte versuche es erneut. Falls der Fehler bleibt, informiere das Team.",
+                ephemeral=True,
+            )
+        except discord.HTTPException:
+            logger.exception(
+                "Ersatzantwort für Interaktion %s konnte nicht gesendet werden",
                 interaction.id,
             )
 
