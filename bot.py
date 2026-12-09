@@ -1,0 +1,781 @@
+import logging
+import os
+import re
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+import discord
+from discord import app_commands
+from dotenv import load_dotenv
+
+PANEL_CHANNEL_ID = 1575942894982922560
+TICKET_CATEGORY_ID = 1580254770948743339
+STAFF_ROLE_ID = 1580250287354937515
+DATABASE_PATH = Path(__file__).with_name("tickets.sqlite3")
+STAFF_CALL_INTERVAL = 60 * 60
+
+CATEGORIES = {
+    "support": ("Support", "🎫"),
+    "appeal": ("Entbannung", "⚖️"),
+    "help": ("Hilfe", "❓"),
+    "report": ("Spieler melden", "🚨"),
+    "bug": ("Bug melden", "🐛"),
+}
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger("nerox-ticket-bot")
+
+load_dotenv()
+if not os.getenv("DISCORD_TOKEN") and Path("env").is_file():
+    load_dotenv("env")
+
+
+class TicketStore:
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(DATABASE_PATH, timeout=10)
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+            connection.commit()
+        finally:
+            connection.close()
+
+    def initialize(self) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tickets (
+                    channel_id INTEGER PRIMARY KEY,
+                    guild_id INTEGER NOT NULL,
+                    owner_id INTEGER NOT NULL,
+                    category_key TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    last_staff_call_at INTEGER,
+                    status TEXT NOT NULL,
+                    claimed_by INTEGER
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS one_open_ticket_per_owner
+                ON tickets (owner_id, guild_id)
+                WHERE status = 'open'
+                """
+            )
+
+    def get_state(self, key: str) -> str | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT value FROM app_state WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row["value"]) if row else None
+
+    def set_state(self, key: str, value: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO app_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
+    def active_ticket_for(self, owner_id: int, guild_id: int) -> int | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT channel_id FROM tickets
+                WHERE owner_id = ? AND guild_id = ? AND status = 'open'
+                LIMIT 1
+                """,
+                (owner_id, guild_id),
+            ).fetchone()
+        return int(row["channel_id"]) if row else None
+
+    def create_ticket(
+        self,
+        channel_id: int,
+        guild_id: int,
+        owner_id: int,
+        category_key: str,
+        created_at: int,
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO tickets
+                    (channel_id, guild_id, owner_id, category_key, created_at, status)
+                VALUES (?, ?, ?, ?, ?, 'open')
+                """,
+                (channel_id, guild_id, owner_id, category_key, created_at),
+            )
+
+    def get_ticket(self, channel_id: int) -> dict[str, int | str | None] | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM tickets WHERE channel_id = ?", (channel_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def close_ticket(self, channel_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE tickets SET status = 'closed'
+                WHERE channel_id = ? AND status = 'open'
+                """,
+                (channel_id,),
+            )
+        return cursor.rowcount == 1
+
+    def mark_deleted(self, channel_id: int) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE tickets SET status = 'deleted' WHERE channel_id = ?",
+                (channel_id,),
+            )
+
+    def restore_status(self, channel_id: int, status: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE tickets SET status = ? WHERE channel_id = ?",
+                (status, channel_id),
+            )
+
+    def claim(self, channel_id: int, staff_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE tickets SET claimed_by = ?
+                WHERE channel_id = ? AND status = 'open' AND claimed_by IS NULL
+                """,
+                (staff_id, channel_id),
+            )
+        return cursor.rowcount == 1
+
+    def unclaim(self, channel_id: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE tickets SET claimed_by = NULL
+                WHERE channel_id = ? AND claimed_by IS NOT NULL
+                """,
+                (channel_id,),
+            )
+        return cursor.rowcount == 1
+
+    def try_staff_call(self, channel_id: int, now: int) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE tickets SET last_staff_call_at = ?
+                WHERE channel_id = ? AND status = 'open'
+                  AND (last_staff_call_at IS NULL OR last_staff_call_at <= ?)
+                """,
+                (now, channel_id, now - STAFF_CALL_INTERVAL),
+            )
+        return cursor.rowcount == 1
+
+    def restore_staff_call(self, channel_id: int, now: int, previous: int | None) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE tickets SET last_staff_call_at = ?
+                WHERE channel_id = ? AND last_staff_call_at = ?
+                """,
+                (previous, channel_id, now),
+            )
+
+
+store = TicketStore()
+
+
+def is_staff(member: discord.Member) -> bool:
+    return any(role.id == STAFF_ROLE_ID for role in member.roles)
+
+
+def ticket_embed(category_key: str, issue: str, created_at: int) -> discord.Embed:
+    category_name, emoji = CATEGORIES[category_key]
+    embed = discord.Embed(
+        title=f"{emoji} {category_name} – Ticket",
+        color=discord.Color.blurple(),
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.add_field(name="Erstellt", value=f"<t:{created_at}:F>", inline=False)
+    embed.add_field(name="Anliegen", value=issue, inline=False)
+    embed.set_footer(text="Nerox SMP | Ticket-System")
+    return embed
+
+
+class TicketModal(discord.ui.Modal):
+    def __init__(self, bot: "NeroxBot", category_key: str) -> None:
+        category_name, emoji = CATEGORIES[category_key]
+        super().__init__(title=f"{emoji} {category_name} – Ticket erstellen")
+        self.bot = bot
+        self.category_key = category_key
+        self.issue = discord.ui.TextInput(
+            label="Beschreibe dein Anliegen",
+            placeholder="Was ist passiert bzw. wobei brauchst du Hilfe?",
+            style=discord.TextStyle.paragraph,
+            min_length=5,
+            max_length=1000,
+            required=True,
+        )
+        self.add_item(self.issue)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "Tickets können nur auf dem Nerox-SMP-Server erstellt werden.",
+                ephemeral=True,
+            )
+            return
+
+        existing_channel_id = store.active_ticket_for(interaction.user.id, guild.id)
+        if existing_channel_id:
+            await interaction.response.send_message(
+                f"Du hast bereits ein offenes Ticket: <#{existing_channel_id}>",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            channel = await self.bot.create_ticket_channel(
+                guild, interaction.user, self.category_key, str(self.issue.value)
+            )
+        except (discord.HTTPException, RuntimeError, sqlite3.Error):
+            logger.exception("Ticket konnte für User %s nicht erstellt werden", interaction.user.id)
+            await interaction.followup.send(
+                "Das Ticket konnte nicht erstellt werden. Bitte versuche es später erneut "
+                "oder melde dich direkt beim Team.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.followup.send(
+            f"Dein Ticket wurde erstellt: {channel.mention}", ephemeral=True
+        )
+
+
+class TicketPanel(discord.ui.View):
+    def __init__(self, bot: "NeroxBot") -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+        for category_key, (category_name, emoji) in CATEGORIES.items():
+            button = discord.ui.Button(
+                label=category_name,
+                emoji=emoji,
+                style=discord.ButtonStyle.primary,
+                custom_id=f"nerox:ticket:open:{category_key}",
+            )
+
+            async def callback(
+                interaction: discord.Interaction, key: str = category_key
+            ) -> None:
+                if interaction.guild is None:
+                    await interaction.response.send_message(
+                        "Dieses Panel funktioniert nur auf dem Server.", ephemeral=True
+                    )
+                    return
+                existing = store.active_ticket_for(interaction.user.id, interaction.guild.id)
+                if existing:
+                    await interaction.response.send_message(
+                        f"Du hast bereits ein offenes Ticket: <#{existing}>",
+                        ephemeral=True,
+                    )
+                    return
+                await interaction.response.send_modal(TicketModal(self.bot, key))
+
+            button.callback = callback
+            self.add_item(button)
+
+
+class DeleteConfirmView(discord.ui.View):
+    def __init__(self, bot: "NeroxBot", channel_id: int) -> None:
+        super().__init__(timeout=60)
+        self.bot = bot
+        self.channel_id = channel_id
+
+    @discord.ui.button(
+        label="Ja, Ticket löschen",
+        emoji="🗑️",
+        style=discord.ButtonStyle.danger,
+        custom_id="nerox:ticket:delete:confirm",
+    )
+    async def confirm(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            await interaction.response.send_message(
+                "Nur das Nerox-SMP-Team darf Tickets löschen.", ephemeral=True
+            )
+            return
+        if interaction.channel_id != self.channel_id or not isinstance(
+            interaction.channel, discord.TextChannel
+        ):
+            await interaction.response.send_message(
+                "Der Ticket-Kanal wurde nicht gefunden.", ephemeral=True
+            )
+            return
+
+        ticket = store.get_ticket(self.channel_id)
+        if ticket is None:
+            await interaction.response.send_message(
+                "Dieses Ticket wurde nicht gefunden.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        store.mark_deleted(self.channel_id)
+        try:
+            await interaction.channel.delete(reason=f"Ticket von {interaction.user} gelöscht")
+        except discord.HTTPException:
+            store.restore_status(self.channel_id, str(ticket["status"]))
+            logger.exception("Ticket %s konnte nicht gelöscht werden", self.channel_id)
+            await interaction.followup.send(
+                "Der Ticket-Kanal konnte nicht gelöscht werden. Bitte prüfe die Bot-Rechte.",
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send("Das Ticket wurde gelöscht.", ephemeral=True)
+
+    @discord.ui.button(
+        label="Abbrechen",
+        emoji="↩️",
+        style=discord.ButtonStyle.secondary,
+        custom_id="nerox:ticket:delete:cancel",
+    )
+    async def cancel(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await interaction.response.edit_message(
+            content="Löschen abgebrochen.", view=None
+        )
+
+
+class TicketControls(discord.ui.View):
+    def __init__(self, bot: "NeroxBot") -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    async def ticket_for(
+        self, interaction: discord.Interaction
+    ) -> dict[str, int | str | None] | None:
+        if interaction.channel_id is None:
+            return None
+        return store.get_ticket(interaction.channel_id)
+
+    @discord.ui.button(
+        label="Ticket schließen",
+        emoji="🔒",
+        style=discord.ButtonStyle.secondary,
+        custom_id="nerox:ticket:close",
+    )
+    async def close(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            await interaction.response.send_message(
+                "Nur das Nerox-SMP-Team darf Tickets schließen.", ephemeral=True
+            )
+            return
+        ticket = await self.ticket_for(interaction)
+        if ticket is None or ticket["status"] != "open":
+            await interaction.response.send_message(
+                "Dieses Ticket ist nicht offen.", ephemeral=True
+            )
+            return
+        if not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message(
+                "Der Ticket-Kanal wurde nicht gefunden.", ephemeral=True
+            )
+            return
+
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                "Dieser Button funktioniert nur auf dem Server.", ephemeral=True
+            )
+            return
+        owner = interaction.guild.get_member(int(ticket["owner_id"]))
+        try:
+            if owner is not None:
+                await interaction.channel.set_permissions(
+                    owner,
+                    view_channel=True,
+                    send_messages=False,
+                    read_message_history=True,
+                    reason="Ticket geschlossen",
+                )
+            await interaction.channel.edit(
+                name=f"geschlossen-{interaction.channel.name}"[:100],
+                reason="Ticket geschlossen",
+            )
+        except discord.HTTPException:
+            logger.exception("Ticket %s konnte nicht geschlossen werden", interaction.channel_id)
+            await interaction.response.send_message(
+                "Das Ticket konnte wegen fehlender Bot-Rechte nicht geschlossen werden.",
+                ephemeral=True,
+            )
+            return
+        if not store.close_ticket(interaction.channel_id):
+            await interaction.response.send_message(
+                "Das Ticket wurde bereits geschlossen.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"🔒 Ticket geschlossen von {interaction.user.mention}.",
+            allowed_mentions=discord.AllowedMentions(users=False),
+        )
+
+    @discord.ui.button(
+        label="Ticket löschen",
+        emoji="🗑️",
+        style=discord.ButtonStyle.danger,
+        custom_id="nerox:ticket:delete",
+    )
+    async def delete(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            await interaction.response.send_message(
+                "Nur das Nerox-SMP-Team darf Tickets löschen.", ephemeral=True
+            )
+            return
+        if await self.ticket_for(interaction) is None:
+            await interaction.response.send_message(
+                "Dieses Ticket wurde nicht gefunden.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            "Möchtest du diesen Ticket-Kanal wirklich dauerhaft löschen?",
+            ephemeral=True,
+            view=DeleteConfirmView(self.bot, interaction.channel_id),
+        )
+
+    @discord.ui.button(
+        label="Ticket claimen",
+        emoji="🙋",
+        style=discord.ButtonStyle.success,
+        custom_id="nerox:ticket:claim",
+    )
+    async def claim(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            await interaction.response.send_message(
+                "Nur das Nerox-SMP-Team darf Tickets claimen.", ephemeral=True
+            )
+            return
+        if interaction.channel_id is None or not store.claim(
+            interaction.channel_id, interaction.user.id
+        ):
+            await interaction.response.send_message(
+                "Das Ticket ist bereits geclaimt oder nicht mehr offen.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"🙋 {interaction.user.mention} hat das Ticket übernommen.",
+            allowed_mentions=discord.AllowedMentions(users=False),
+        )
+
+    @discord.ui.button(
+        label="Claim aufheben",
+        emoji="↩️",
+        style=discord.ButtonStyle.secondary,
+        custom_id="nerox:ticket:unclaim",
+    )
+    async def unclaim(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            await interaction.response.send_message(
+                "Nur das Nerox-SMP-Team darf den Claim aufheben.", ephemeral=True
+            )
+            return
+        if interaction.channel_id is None or not store.unclaim(interaction.channel_id):
+            await interaction.response.send_message(
+                "Dieses Ticket ist aktuell nicht geclaimt.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"↩️ {interaction.user.mention} hat den Claim aufgehoben.",
+            allowed_mentions=discord.AllowedMentions(users=False),
+        )
+
+    @discord.ui.button(
+        label="Team rufen",
+        emoji="🔔",
+        style=discord.ButtonStyle.primary,
+        custom_id="nerox:ticket:call-staff",
+    )
+    async def call_staff(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        ticket = await self.ticket_for(interaction)
+        if (
+            ticket is None
+            or ticket["status"] != "open"
+            or interaction.guild is None
+            or interaction.user.id != int(ticket["owner_id"])
+        ):
+            await interaction.response.send_message(
+                "Nur der Ersteller darf das Team in einem offenen Ticket rufen.",
+                ephemeral=True,
+            )
+            return
+
+        now = int(time.time())
+        created_at = int(ticket["created_at"])
+        if now - created_at < STAFF_CALL_INTERVAL:
+            remaining = STAFF_CALL_INTERVAL - (now - created_at)
+            await interaction.response.send_message(
+                f"Das Team kann erst nach einer Stunde gerufen werden. "
+                f"Bitte warte noch {remaining // 60} Minute(n).",
+                ephemeral=True,
+            )
+            return
+
+        previous = ticket["last_staff_call_at"]
+        if previous is not None and now - int(previous) < STAFF_CALL_INTERVAL:
+            remaining = STAFF_CALL_INTERVAL - (now - int(previous))
+            await interaction.response.send_message(
+                f"Du kannst das Team nur einmal pro Stunde rufen. "
+                f"Bitte warte noch {remaining // 60} Minute(n).",
+                ephemeral=True,
+            )
+            return
+        if interaction.channel is None or not store.try_staff_call(interaction.channel_id, now):
+            await interaction.response.send_message(
+                "Das Team wurde gerade bereits gerufen. Bitte warte eine Stunde.",
+                ephemeral=True,
+            )
+            return
+
+        staff_role = interaction.guild.get_role(STAFF_ROLE_ID)
+        if staff_role is None:
+            store.restore_staff_call(interaction.channel_id, now, previous)
+            await interaction.response.send_message(
+                "Die konfigurierte Team-Rolle wurde nicht gefunden. Bitte melde es einem Admin.",
+                ephemeral=True,
+            )
+            return
+        try:
+            await interaction.channel.send(
+                f"🔔 {staff_role.mention} wurde von {interaction.user.mention} gerufen.",
+                allowed_mentions=discord.AllowedMentions(
+                    roles=[staff_role], users=False, everyone=False
+                ),
+            )
+        except discord.HTTPException:
+            store.restore_staff_call(interaction.channel_id, now, previous)
+            logger.exception("Team-Ping fehlgeschlagen in Ticket %s", interaction.channel_id)
+            await interaction.response.send_message(
+                "Das Team konnte nicht benachrichtigt werden. Bitte versuche es erneut.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            "Das Nerox-SMP-Team wurde benachrichtigt.", ephemeral=True
+        )
+
+
+class NeroxBot(discord.Client):
+    def __init__(self) -> None:
+        super().__init__(intents=discord.Intents.default())
+        self.tree = app_commands.CommandTree(self)
+        self.panel_view = TicketPanel(self)
+        self.ticket_controls = TicketControls(self)
+        self._synced_guild_id: int | None = None
+
+    async def setup_hook(self) -> None:
+        store.initialize()
+        self.add_view(self.panel_view)
+        self.add_view(self.ticket_controls)
+
+    async def create_ticket_channel(
+        self,
+        guild: discord.Guild,
+        owner: discord.Member,
+        category_key: str,
+        issue: str,
+    ) -> discord.TextChannel:
+        category = guild.get_channel(TICKET_CATEGORY_ID)
+        staff_role = guild.get_role(STAFF_ROLE_ID)
+        bot_member = guild.me
+        if not isinstance(category, discord.CategoryChannel):
+            raise RuntimeError("Die konfigurierte Ticket-Kategorie wurde nicht gefunden.")
+        if staff_role is None:
+            raise RuntimeError("Die konfigurierte Team-Rolle wurde nicht gefunden.")
+        if bot_member is None:
+            raise RuntimeError("Der Bot konnte sich selbst auf dem Server nicht finden.")
+
+        overwrites: dict[
+            discord.Role | discord.Member, discord.PermissionOverwrite
+        ] = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            owner: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                attach_files=True,
+                embed_links=True,
+            ),
+            staff_role: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_messages=True,
+            ),
+            bot_member: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_channels=True,
+                embed_links=True,
+            ),
+        }
+        safe_name = re.sub(r"[^a-z0-9-]+", "-", owner.name.lower()).strip("-")
+        channel = await guild.create_text_channel(
+            name=f"ticket-{category_key}-{safe_name}"[:100],
+            category=category,
+            overwrites=overwrites,
+            reason=f"Ticket für {owner} ({CATEGORIES[category_key][0]})",
+        )
+
+        created_at = int(time.time())
+        try:
+            await channel.send(
+                content=staff_role.mention,
+                embed=ticket_embed(category_key, issue, created_at),
+                view=self.ticket_controls,
+                allowed_mentions=discord.AllowedMentions(
+                    roles=[staff_role], users=False, everyone=False
+                ),
+            )
+            store.create_ticket(
+                channel.id, guild.id, owner.id, category_key, created_at
+            )
+        except (discord.HTTPException, sqlite3.Error):
+            try:
+                await channel.delete(reason="Ticket konnte nicht initialisiert werden")
+            except discord.HTTPException:
+                logger.exception("Leerer Ticket-Kanal %s konnte nicht entfernt werden", channel.id)
+            raise
+        return channel
+
+    async def ensure_panel(self) -> discord.TextChannel:
+        channel = self.get_channel(PANEL_CHANNEL_ID)
+        if channel is None:
+            channel = await self.fetch_channel(PANEL_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel):
+            raise RuntimeError("Der konfigurierte Panel-Kanal ist kein Textkanal.")
+
+        panel_embed = discord.Embed(
+            title="🎟️ Nerox SMP – Ticket-System",
+            description=(
+                "Wähle unten den passenden Bereich aus. Beschreibe dein Anliegen "
+                "im Formular; danach wird ein privater Ticket-Kanal erstellt.\n\n"
+                "🔒 Sichtbar sind nur du und das Nerox-SMP-Team."
+            ),
+            color=discord.Color.blurple(),
+        )
+        panel_embed.add_field(
+            name="Verfügbare Bereiche",
+            value=(
+                "🎫 Support · ⚖️ Entbannung · ❓ Hilfe\n"
+                "🚨 Spieler melden · 🐛 Bug melden"
+            ),
+            inline=False,
+        )
+        panel_embed.set_footer(text="Nerox SMP | Bitte erstelle nur Tickets für echte Anliegen.")
+
+        message_id = store.get_state("panel_message_id")
+        message: discord.Message | None = None
+        if message_id:
+            try:
+                message = await channel.fetch_message(int(message_id))
+            except discord.NotFound:
+                message = None
+        if message is None:
+            message = await channel.send(embed=panel_embed, view=self.panel_view)
+            store.set_state("panel_message_id", str(message.id))
+        else:
+            await message.edit(embed=panel_embed, view=self.panel_view)
+        return channel
+
+    async def on_ready(self) -> None:
+        logger.info("Angemeldet als %s (ID %s)", self.user, self.user.id if self.user else "unbekannt")
+        try:
+            panel_channel = await self.ensure_panel()
+        except (discord.HTTPException, RuntimeError, sqlite3.Error):
+            logger.exception("Ticket-Panel konnte nicht eingerichtet werden")
+            return
+
+        if self._synced_guild_id != panel_channel.guild.id:
+            guild_ref = discord.Object(id=panel_channel.guild.id)
+            self.tree.copy_global_to(guild=guild_ref)
+            try:
+                await self.tree.sync(guild=guild_ref)
+            except discord.HTTPException:
+                logger.exception("Slash-Befehle konnten nicht synchronisiert werden")
+            else:
+                self._synced_guild_id = panel_channel.guild.id
+
+
+bot = NeroxBot()
+
+
+@bot.tree.command(
+    name="ticket-panel",
+    description="Erstellt oder aktualisiert das Nerox-SMP-Ticket-Panel.",
+)
+async def ticket_panel(interaction: discord.Interaction) -> None:
+    if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+        await interaction.response.send_message(
+            "Nur das Nerox-SMP-Team darf das Ticket-Panel verwalten.", ephemeral=True
+        )
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        channel = await bot.ensure_panel()
+    except (discord.HTTPException, RuntimeError, sqlite3.Error):
+        logger.exception("Ticket-Panel konnte nicht aktualisiert werden")
+        await interaction.followup.send(
+            "Das Ticket-Panel konnte nicht aktualisiert werden. Bitte prüfe die Bot-Rechte.",
+            ephemeral=True,
+        )
+        return
+    await interaction.followup.send(
+        f"Das Ticket-Panel ist aktuell in {channel.mention}.", ephemeral=True
+    )
+
+
+def main() -> None:
+    token = os.getenv("DISCORD_TOKEN")
+    if not token:
+        raise RuntimeError(
+            "DISCORD_TOKEN fehlt. Lege ihn in .env als DISCORD_TOKEN=... ab."
+        )
+    bot.run(token)
+
+
+if __name__ == "__main__":
+    main()
