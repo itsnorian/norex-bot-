@@ -224,6 +224,26 @@ def ticket_embed(category_key: str, issue: str, created_at: int) -> discord.Embe
     return embed
 
 
+async def report_interaction_error(
+    interaction: discord.Interaction, error: Exception
+) -> None:
+    logger.error(
+        "Discord-Interaktion fehlgeschlagen",
+        exc_info=(type(error), error, error.__traceback__),
+    )
+    message = (
+        "Die Aktion ist fehlgeschlagen. Das Team wurde über den Fehler informiert. "
+        "Bitte versuche es erneut oder melde dich direkt beim Team."
+    )
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+    except discord.HTTPException:
+        logger.exception("Fehlermeldung konnte nicht an den Benutzer gesendet werden")
+
+
 class TicketModal(discord.ui.Modal):
     def __init__(self, bot: "NeroxBot", category_key: str) -> None:
         category_name, emoji = CATEGORIES[category_key]
@@ -275,38 +295,71 @@ class TicketModal(discord.ui.Modal):
             f"Dein Ticket wurde erstellt: {channel.mention}", ephemeral=True
         )
 
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception
+    ) -> None:
+        await report_interaction_error(interaction, error)
+
 
 class TicketPanel(discord.ui.View):
     def __init__(self, bot: "NeroxBot") -> None:
         super().__init__(timeout=None)
         self.bot = bot
-        for category_key, (category_name, emoji) in CATEGORIES.items():
-            button = discord.ui.Button(
+        self.add_item(TicketCategorySelect(bot))
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[discord.ui.View],
+    ) -> None:
+        await report_interaction_error(interaction, error)
+
+
+class TicketCategorySelect(discord.ui.Select):
+    def __init__(self, bot: "NeroxBot") -> None:
+        self.bot = bot
+        options = [
+            discord.SelectOption(
                 label=category_name,
+                value=category_key,
                 emoji=emoji,
-                style=discord.ButtonStyle.primary,
-                custom_id=f"nerox:ticket:open:{category_key}",
+                description=f"Ticket für {category_name.lower()} erstellen",
             )
+            for category_key, (category_name, emoji) in CATEGORIES.items()
+        ]
+        super().__init__(
+            placeholder="Wähle hier dein Anliegen aus …",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="nerox:ticket:category",
+        )
 
-            async def callback(
-                interaction: discord.Interaction, key: str = category_key
-            ) -> None:
-                if interaction.guild is None:
-                    await interaction.response.send_message(
-                        "Dieses Panel funktioniert nur auf dem Server.", ephemeral=True
-                    )
-                    return
-                existing = store.active_ticket_for(interaction.user.id, interaction.guild.id)
-                if existing:
-                    await interaction.response.send_message(
-                        f"Du hast bereits ein offenes Ticket: <#{existing}>",
-                        ephemeral=True,
-                    )
-                    return
-                await interaction.response.send_modal(TicketModal(self.bot, key))
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                "Dieses Panel funktioniert nur auf dem Server.", ephemeral=True
+            )
+            return
 
-            button.callback = callback
-            self.add_item(button)
+        category_key = self.values[0]
+        if category_key not in CATEGORIES:
+            await interaction.response.send_message(
+                "Diese Ticket-Kategorie ist ungültig. Bitte verwende das Panel erneut.",
+                ephemeral=True,
+            )
+            return
+
+        existing = store.active_ticket_for(interaction.user.id, interaction.guild.id)
+        if existing:
+            await interaction.response.send_message(
+                f"Du hast bereits ein offenes Ticket: <#{existing}>",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_modal(TicketModal(self.bot, category_key))
 
 
 class DeleteConfirmView(discord.ui.View):
@@ -314,6 +367,14 @@ class DeleteConfirmView(discord.ui.View):
         super().__init__(timeout=60)
         self.bot = bot
         self.channel_id = channel_id
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[discord.ui.View],
+    ) -> None:
+        await report_interaction_error(interaction, error)
 
     @discord.ui.button(
         label="Ja, Ticket löschen",
@@ -376,6 +437,14 @@ class TicketControls(discord.ui.View):
     def __init__(self, bot: "NeroxBot") -> None:
         super().__init__(timeout=None)
         self.bot = bot
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[discord.ui.View],
+    ) -> None:
+        await report_interaction_error(interaction, error)
 
     async def ticket_for(
         self, interaction: discord.Interaction
