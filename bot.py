@@ -15,6 +15,7 @@ PANEL_CHANNEL_ID = 1575942894982922560
 TICKET_CATEGORY_ID = 1580254770948743339
 STAFF_ROLE_ID = 1580250287354937515
 DATABASE_PATH = Path(__file__).with_name("tickets.sqlite3")
+BASE_DIR = Path(__file__).resolve().parent
 STAFF_CALL_INTERVAL = 60 * 60
 
 CATEGORIES = {
@@ -31,9 +32,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger("nerox-ticket-bot")
 
-load_dotenv()
-if not os.getenv("DISCORD_TOKEN") and Path("env").is_file():
-    load_dotenv("env")
+load_dotenv(BASE_DIR / ".env")
+if not os.getenv("DISCORD_TOKEN"):
+    load_dotenv(BASE_DIR / "env")
 
 
 class TicketStore:
@@ -772,7 +773,9 @@ def main() -> None:
     token = os.getenv("DISCORD_TOKEN")
     if not token:
         raise RuntimeError(
-            "DISCORD_TOKEN fehlt. Lege ihn in .env als DISCORD_TOKEN=... ab."
+            "DISCORD_TOKEN fehlt. Lokal: in .env neben bot.py eintragen. "
+            "Beim Hosting: DISCORD_TOKEN als Umgebungsvariable in den "
+            "Service-Einstellungen setzen; .env wird nicht zu GitHub hochgeladen."
         )
     bot.run(token)
 

@@ -22,6 +22,12 @@ funktionieren.
    py bot.py
    ```
 
+Beim Hosting (z. B. Railway, Render oder einer VM) muss `DISCORD_TOKEN` in den
+Umgebungsvariablen des Bot-Services gesetzt werden. Die lokale `.env` wird
+absichtlich nicht zu GitHub hochgeladen. Nach dem Setzen der Variable den
+Service neu starten oder neu deployen. Fehlt sie, meldet der Bot dies ausdrücklich
+im Startprotokoll.
+
 Der Bot veröffentlicht beim Start automatisch das Ticket-Panel in Kanal
 `1575942894982922560`. Ticket-Kanäle werden in Kategorie `1580254770948743339`
 erstellt. Die Rolle `1580250287354937515` erhält beim Öffnen und bei einem
