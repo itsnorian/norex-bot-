@@ -66,6 +66,8 @@ aktuellen Textkanal erstellen oder dort aktualisieren.
 - `/ticket-panel` aktualisiert das Panel; der Befehl ist auf die Team-Rolle beschränkt.
 - `/bewerbungs-panel` erstellt oder aktualisiert das Bewerbungs-Panel im
   aktuellen Textkanal und ist auf die Team-Rolle beschränkt.
+- `/bewerbungen-senden` stellt gespeicherte, noch nicht zugestellte Bewerbungen
+  erneut zu. Der Befehl ist auf die Team-Rolle beschränkt.
 - Das Bewerbungs-Panel startet ein DM-Gespräch mit 18 Fragen. Der Bewerber kann
   erst nach der Begrüßung und Bestätigung der Bereitschaft loslegen.
 - Die Antworten, die Zeit pro Frage und die Gesamtantwortzeit werden im

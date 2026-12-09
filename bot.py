@@ -151,6 +151,17 @@ class TicketStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS application_review_posts (
+                    application_id INTEGER NOT NULL,
+                    segment INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    PRIMARY KEY (application_id, segment),
+                    FOREIGN KEY (application_id) REFERENCES applications(id)
+                )
+                """
+            )
 
     def get_state(self, key: str) -> str | None:
         with self.connect() as connection:
@@ -394,6 +405,34 @@ class TicketStore:
                 WHERE id = ?
                 """,
                 (channel_id, message_id, application_id),
+            )
+
+    def get_application_review_post(
+        self, application_id: int, segment: int
+    ) -> int | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT message_id FROM application_review_posts
+                WHERE application_id = ? AND segment = ?
+                """,
+                (application_id, segment),
+            ).fetchone()
+        return int(row["message_id"]) if row else None
+
+    def set_application_review_post(
+        self, application_id: int, segment: int, message_id: int
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO application_review_posts
+                    (application_id, segment, message_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT(application_id, segment)
+                DO UPDATE SET message_id = excluded.message_id
+                """,
+                (application_id, segment, message_id),
             )
 
     def decide_application(
@@ -1543,8 +1582,9 @@ class NeroxBot(discord.Client):
                     application["id"],
                 )
                 await message.channel.send(
-                    "Deine Antworten sind gespeichert, aber die Bewerbung konnte gerade "
-                    "nicht ans Team gesendet werden. Das Team wurde informiert."
+                    "Deine Antworten sind gespeichert, aber konnten gerade nicht im "
+                    "Bewerbungs-Kanal zugestellt werden. Bitte informiere das Team, "
+                    "damit es die Zustellung mit `/bewerbungen-senden` erneut versucht."
                 )
                 return
             await message.channel.send(
@@ -1575,6 +1615,11 @@ class NeroxBot(discord.Client):
             channel = await self.fetch_channel(APPLICATIONS_CHANNEL_ID)
         if not isinstance(channel, discord.TextChannel):
             raise RuntimeError("Der Bewerbungs-Kanal ist kein Textkanal.")
+        if channel.guild.id != int(application["guild_id"]):
+            raise RuntimeError(
+                "Der konfigurierte Bewerbungs-Kanal liegt nicht auf dem Server, "
+                f"auf dem Bewerbung #{application_id} gestartet wurde."
+            )
         staff_role = channel.guild.get_role(STAFF_ROLE_ID)
         if staff_role is None:
             raise RuntimeError("Die konfigurierte Team-Rolle wurde nicht gefunden.")
@@ -1611,12 +1656,49 @@ class NeroxBot(discord.Client):
                     "Einzelne Nicht-Administratoren können den Bewerbungs-Kanal "
                     "sehen. Entferne diese Kanalberechtigung."
                 )
+        bot_member = channel.guild.me
+        if bot_member is None:
+            raise RuntimeError("Die Bot-Mitgliedschaft im Bewerbungs-Server fehlt.")
+        permissions = channel.permissions_for(bot_member)
+        if not permissions.view_channel:
+            raise RuntimeError("Der Bot kann den Bewerbungs-Kanal nicht sehen.")
+        if not permissions.send_messages or not permissions.embed_links:
+            raise RuntimeError(
+                "Dem Bot fehlen im Bewerbungs-Kanal die Rechte "
+                "'Nachrichten senden' oder 'Links einbetten'."
+            )
         answers = store.list_application_answers(application_id)
+        if len(answers) != len(APPLICATION_QUESTIONS):
+            raise RuntimeError(
+                f"Bewerbung #{application_id} hat {len(answers)} von "
+                f"{len(APPLICATION_QUESTIONS)} gespeicherten Antworten."
+            )
         embeds = application_review_embeds(
             application_id, answers, float(application["submitted_at"])
         )
-        for embed in embeds:
-            await channel.send(embed=embed)
+        for segment, embed in enumerate(embeds):
+            message_id = store.get_application_review_post(application_id, segment)
+            if message_id:
+                try:
+                    message = await channel.fetch_message(message_id)
+                except discord.NotFound:
+                    message = await channel.send(
+                        embed=embed,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                    store.set_application_review_post(
+                        application_id, segment, message.id
+                    )
+                else:
+                    await message.edit(embed=embed)
+            else:
+                message = await channel.send(
+                    embed=embed,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                store.set_application_review_post(
+                    application_id, segment, message.id
+                )
 
         applicant = self.get_user(int(application["applicant_id"]))
         if applicant is None:
@@ -1633,14 +1715,30 @@ class NeroxBot(discord.Client):
             color=discord.Color.gold(),
             timestamp=discord.utils.utcnow(),
         )
-        review_message = await channel.send(
-            embed=summary,
-            view=self.application_review_view,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        store.set_application_review_message(
-            application_id, channel.id, review_message.id
-        )
+        review_message_id = application["review_message_id"]
+        if review_message_id and application["review_channel_id"] == channel.id:
+            try:
+                review_message = await channel.fetch_message(int(review_message_id))
+            except discord.NotFound:
+                review_message = await channel.send(
+                    embed=summary,
+                    view=self.application_review_view,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                store.set_application_review_message(
+                    application_id, channel.id, review_message.id
+                )
+            else:
+                await review_message.edit(embed=summary, view=self.application_review_view)
+        else:
+            review_message = await channel.send(
+                embed=summary,
+                view=self.application_review_view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            store.set_application_review_message(
+                application_id, channel.id, review_message.id
+            )
         logger.info(
             "Bewerbung #%s in Kanal %s zur Prüfung veröffentlicht",
             application_id,
@@ -2306,7 +2404,7 @@ class NeroxBot(discord.Client):
                 )
             else:
                 self._application_panel_ready = True
-        if self._application_panel_ready and not self._applications_restored:
+        if not self._applications_restored:
             try:
                 await self.restore_applications()
             except (discord.HTTPException, RuntimeError, sqlite3.Error):
@@ -2378,6 +2476,59 @@ async def application_panel(interaction: discord.Interaction) -> None:
     await interaction.followup.send(
         f"Das Bewerbungs-Panel ist jetzt in {channel.mention}.", ephemeral=True
     )
+
+
+@bot.tree.command(
+    name="bewerbungen-senden",
+    description="Stellt gespeicherte, noch nicht zugestellte Bewerbungen erneut zu.",
+)
+async def retry_applications(interaction: discord.Interaction) -> None:
+    if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+        await interaction.response.send_message(
+            "Nur das Nerox-SMP-Team darf ausstehende Bewerbungen zustellen.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    pending = store.list_submitted_without_review()
+    if not pending:
+        await interaction.followup.send(
+            "Es gibt keine gespeicherten Bewerbungen, die noch zugestellt werden müssen.",
+            ephemeral=True,
+        )
+        return
+
+    delivered: list[int] = []
+    failed: list[tuple[int, str]] = []
+    for application in pending:
+        application_id = int(application["id"])
+        try:
+            await bot.publish_application(application_id)
+        except (discord.HTTPException, RuntimeError, sqlite3.Error) as error:
+            logger.exception(
+                "Manuelle Zustellung von Bewerbung #%s fehlgeschlagen",
+                application_id,
+            )
+            failed.append((application_id, str(error)[:300]))
+        else:
+            delivered.append(application_id)
+
+    result = (
+        f"✅ Zugestellt: {len(delivered)}"
+        + (f" (#{', #'.join(map(str, delivered))})" if delivered else "")
+        + f"\n❌ Fehlgeschlagen: {len(failed)}"
+        + (
+            "\n"
+            + "\n".join(
+                f"• Bewerbung #{application_id}: {reason or 'Unbekannter Fehler'}"
+                for application_id, reason in failed
+            )
+            if failed
+            else ""
+        )
+    )
+    await interaction.followup.send(result, ephemeral=True)
 
 
 @bot.tree.command(
