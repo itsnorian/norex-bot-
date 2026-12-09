@@ -261,9 +261,10 @@ class TicketModal(discord.ui.Modal):
         self.add_item(self.issue)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         if guild is None or not isinstance(interaction.user, discord.Member):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Tickets können nur auf dem Nerox-SMP-Server erstellt werden.",
                 ephemeral=True,
             )
@@ -271,13 +272,12 @@ class TicketModal(discord.ui.Modal):
 
         existing_channel_id = store.active_ticket_for(interaction.user.id, guild.id)
         if existing_channel_id:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"Du hast bereits ein offenes Ticket: <#{existing_channel_id}>",
                 ephemeral=True,
             )
             return
 
-        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             channel = await self.bot.create_ticket_channel(
                 guild, interaction.user, self.category_key, str(self.issue.value)
@@ -351,14 +351,6 @@ class TicketCategorySelect(discord.ui.Select):
             )
             return
 
-        existing = store.active_ticket_for(interaction.user.id, interaction.guild.id)
-        if existing:
-            await interaction.response.send_message(
-                f"Du hast bereits ein offenes Ticket: <#{existing}>",
-                ephemeral=True,
-            )
-            return
-
         await interaction.response.send_modal(TicketModal(self.bot, category_key))
 
 
@@ -398,14 +390,14 @@ class DeleteConfirmView(discord.ui.View):
             )
             return
 
+        await interaction.response.defer(ephemeral=True, thinking=True)
         ticket = store.get_ticket(self.channel_id)
         if ticket is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Dieses Ticket wurde nicht gefunden.", ephemeral=True
             )
             return
 
-        await interaction.response.defer(ephemeral=True, thinking=True)
         store.mark_deleted(self.channel_id)
         try:
             await interaction.channel.delete(reason=f"Ticket von {interaction.user} gelöscht")
@@ -467,20 +459,21 @@ class TicketControls(discord.ui.View):
                 "Nur das Nerox-SMP-Team darf Tickets schließen.", ephemeral=True
             )
             return
+        await interaction.response.defer(thinking=True)
         ticket = await self.ticket_for(interaction)
         if ticket is None or ticket["status"] != "open":
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Dieses Ticket ist nicht offen.", ephemeral=True
             )
             return
         if not isinstance(interaction.channel, discord.TextChannel):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Der Ticket-Kanal wurde nicht gefunden.", ephemeral=True
             )
             return
 
         if interaction.guild is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Dieser Button funktioniert nur auf dem Server.", ephemeral=True
             )
             return
@@ -500,17 +493,17 @@ class TicketControls(discord.ui.View):
             )
         except discord.HTTPException:
             logger.exception("Ticket %s konnte nicht geschlossen werden", interaction.channel_id)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Das Ticket konnte wegen fehlender Bot-Rechte nicht geschlossen werden.",
                 ephemeral=True,
             )
             return
         if not store.close_ticket(interaction.channel_id):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Das Ticket wurde bereits geschlossen.", ephemeral=True
             )
             return
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"🔒 Ticket geschlossen von {interaction.user.mention}.",
             allowed_mentions=discord.AllowedMentions(users=False),
         )
@@ -529,12 +522,13 @@ class TicketControls(discord.ui.View):
                 "Nur das Nerox-SMP-Team darf Tickets löschen.", ephemeral=True
             )
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if await self.ticket_for(interaction) is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Dieses Ticket wurde nicht gefunden.", ephemeral=True
             )
             return
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "Möchtest du diesen Ticket-Kanal wirklich dauerhaft löschen?",
             ephemeral=True,
             view=DeleteConfirmView(self.bot, interaction.channel_id),
@@ -554,14 +548,15 @@ class TicketControls(discord.ui.View):
                 "Nur das Nerox-SMP-Team darf Tickets claimen.", ephemeral=True
             )
             return
+        await interaction.response.defer(thinking=True)
         if interaction.channel_id is None or not store.claim(
             interaction.channel_id, interaction.user.id
         ):
-            await interaction.response.send_message(
-                "Das Ticket ist bereits geclaimt oder nicht mehr offen.", ephemeral=True
+            await interaction.followup.send(
+                "Das Ticket ist bereits geclaimt oder nicht mehr offen."
             )
             return
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"🙋 {interaction.user.mention} hat das Ticket übernommen.",
             allowed_mentions=discord.AllowedMentions(users=False),
         )
@@ -580,12 +575,13 @@ class TicketControls(discord.ui.View):
                 "Nur das Nerox-SMP-Team darf den Claim aufheben.", ephemeral=True
             )
             return
+        await interaction.response.defer(thinking=True)
         if interaction.channel_id is None or not store.unclaim(interaction.channel_id):
-            await interaction.response.send_message(
-                "Dieses Ticket ist aktuell nicht geclaimt.", ephemeral=True
+            await interaction.followup.send(
+                "Dieses Ticket ist aktuell nicht geclaimt."
             )
             return
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"↩️ {interaction.user.mention} hat den Claim aufgehoben.",
             allowed_mentions=discord.AllowedMentions(users=False),
         )
@@ -599,6 +595,7 @@ class TicketControls(discord.ui.View):
     async def call_staff(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
         ticket = await self.ticket_for(interaction)
         if (
             ticket is None
@@ -606,7 +603,7 @@ class TicketControls(discord.ui.View):
             or interaction.guild is None
             or interaction.user.id != int(ticket["owner_id"])
         ):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Nur der Ersteller darf das Team in einem offenen Ticket rufen.",
                 ephemeral=True,
             )
@@ -616,7 +613,7 @@ class TicketControls(discord.ui.View):
         created_at = int(ticket["created_at"])
         if now - created_at < STAFF_CALL_INTERVAL:
             remaining = STAFF_CALL_INTERVAL - (now - created_at)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"Das Team kann erst nach einer Stunde gerufen werden. "
                 f"Bitte warte noch {remaining // 60} Minute(n).",
                 ephemeral=True,
@@ -626,14 +623,14 @@ class TicketControls(discord.ui.View):
         previous = ticket["last_staff_call_at"]
         if previous is not None and now - int(previous) < STAFF_CALL_INTERVAL:
             remaining = STAFF_CALL_INTERVAL - (now - int(previous))
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"Du kannst das Team nur einmal pro Stunde rufen. "
                 f"Bitte warte noch {remaining // 60} Minute(n).",
                 ephemeral=True,
             )
             return
         if interaction.channel is None or not store.try_staff_call(interaction.channel_id, now):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Das Team wurde gerade bereits gerufen. Bitte warte eine Stunde.",
                 ephemeral=True,
             )
@@ -642,7 +639,7 @@ class TicketControls(discord.ui.View):
         staff_role = interaction.guild.get_role(STAFF_ROLE_ID)
         if staff_role is None:
             store.restore_staff_call(interaction.channel_id, now, previous)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Die konfigurierte Team-Rolle wurde nicht gefunden. Bitte melde es einem Admin.",
                 ephemeral=True,
             )
@@ -657,12 +654,12 @@ class TicketControls(discord.ui.View):
         except discord.HTTPException:
             store.restore_staff_call(interaction.channel_id, now, previous)
             logger.exception("Team-Ping fehlgeschlagen in Ticket %s", interaction.channel_id)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Das Team konnte nicht benachrichtigt werden. Bitte versuche es erneut.",
                 ephemeral=True,
             )
             return
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "Das Nerox-SMP-Team wurde benachrichtigt.", ephemeral=True
         )
 
