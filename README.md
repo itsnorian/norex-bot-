@@ -37,7 +37,8 @@ Ticket-Kanal mit Kategorie und Benutzername in Kategorie `1580254770948743339`
 erstellt. Die erste Nachricht zeigt Ersteller, Erstellungszeit, Anliegen und
 Bereich; der Nutzer beschreibt sein Anliegen direkt im Kanal. Die Rolle
 `1580250287354937515` erhält beim Öffnen und bei einem zulässigen Team-Ruf eine
-Benachrichtigung.
+Benachrichtigung. Zum automatischen Entfernen des alten Panels benötigt der Bot
+im Ticket-Panel-Kanal zusätzlich **Manage Messages**.
 
 Das Bewerbungs-Panel wird in Kanal `1575943639799046144` veröffentlicht.
 Bewerbungen werden per DM aufgenommen und in `1580291011723395212` zur Prüfung

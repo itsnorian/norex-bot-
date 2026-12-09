@@ -1388,7 +1388,9 @@ class NeroxBot(discord.Client):
         self.application_review_view = ApplicationReviewView(self)
         self.interview_ticket_view = InterviewTicketView(self, 0)
         self._synced_guild_id: int | None = None
-        self._startup_initialized = False
+        self._ticket_panel_ready = False
+        self._application_panel_ready = False
+        self._applications_restored = False
 
     async def setup_hook(self) -> None:
         store.initialize()
@@ -2168,28 +2170,37 @@ class NeroxBot(discord.Client):
 
         message_id = store.get_state("panel_message_id")
         message: discord.Message | None = None
+        previous_messages: dict[int, discord.Message] = {}
         if recreate:
-            previous_messages: dict[int, discord.Message] = {}
             if message_id:
                 try:
                     old_message = await channel.fetch_message(int(message_id))
                 except discord.NotFound:
                     pass
+                except discord.HTTPException:
+                    logger.exception(
+                        "Gespeichertes Ticket-Panel %s konnte nicht geladen werden",
+                        message_id,
+                    )
                 else:
                     if self.user and old_message.author.id == self.user.id:
                         previous_messages[old_message.id] = old_message
             if self.user:
-                async for old_message in channel.history(limit=100):
-                    if (
-                        old_message.author.id == self.user.id
-                        and any(
-                            embed.title == "🎟️ Nerox SMP – Ticket-System"
-                            for embed in old_message.embeds
-                        )
-                    ):
-                        previous_messages[old_message.id] = old_message
-            for old_message in previous_messages.values():
-                await old_message.delete(reason="Ticket-Panel beim Bot-Update erneuert")
+                try:
+                    async for old_message in channel.history(limit=100):
+                        if (
+                            old_message.author.id == self.user.id
+                            and any(
+                                embed.title == "🎟️ Nerox SMP – Ticket-System"
+                                for embed in old_message.embeds
+                            )
+                        ):
+                            previous_messages[old_message.id] = old_message
+                except discord.HTTPException:
+                    logger.exception(
+                        "Alte Ticket-Panels konnten nicht durchsucht werden; "
+                        "das neue Panel wird trotzdem erstellt"
+                    )
             message_id = None
         if message_id:
             try:
@@ -2202,6 +2213,20 @@ class NeroxBot(discord.Client):
         else:
             await message.edit(embed=panel_embed, view=self.panel_view)
         self.add_view(self.panel_view, message_id=message.id)
+        for old_message in previous_messages.values():
+            if old_message.id == message.id:
+                continue
+            try:
+                await old_message.delete(
+                    reason="Ticket-Panel beim Bot-Update erneuert"
+                )
+            except discord.HTTPException:
+                logger.exception(
+                    "Altes Ticket-Panel %s konnte nicht gelöscht werden. "
+                    "Der Bot benötigt im Panel-Kanal die Berechtigung "
+                    "'Nachrichten verwalten'.",
+                    old_message.id,
+                )
         logger.info(
             "Ticket-Dropdown für Panel-Nachricht %s registriert",
             message.id,
@@ -2210,26 +2235,45 @@ class NeroxBot(discord.Client):
 
     async def on_ready(self) -> None:
         logger.info("Angemeldet als %s (ID %s)", self.user, self.user.id if self.user else "unbekannt")
-        if not self._startup_initialized:
+        if not self._ticket_panel_ready:
             try:
-                panel_channel = await self.ensure_panel(recreate=True)
+                await self.ensure_panel(recreate=True)
+            except (discord.HTTPException, RuntimeError, sqlite3.Error):
+                logger.exception(
+                    "Ticket-Panel konnte nicht eingerichtet werden. Prüfe, ob der "
+                    "Bot den Panel-Kanal sehen und dort Nachrichten senden kann."
+                )
+            else:
+                self._ticket_panel_ready = True
+        if not self._application_panel_ready:
+            try:
                 await self.ensure_application_panel()
+            except (discord.HTTPException, RuntimeError, sqlite3.Error):
+                logger.exception(
+                    "Bewerbungs-Panel konnte nicht eingerichtet werden. Prüfe, ob "
+                    "der Bot den Panel-Kanal sehen und dort Nachrichten senden kann."
+                )
+            else:
+                self._application_panel_ready = True
+        if self._application_panel_ready and not self._applications_restored:
+            try:
                 await self.restore_applications()
             except (discord.HTTPException, RuntimeError, sqlite3.Error):
-                logger.exception("Panels oder Bewerbungen konnten nicht eingerichtet werden")
-                return
-            self._startup_initialized = True
-        else:
-            panel_channel = self.get_channel(PANEL_CHANNEL_ID)
-            if not isinstance(panel_channel, discord.TextChannel):
-                try:
-                    panel_channel = await self.fetch_channel(PANEL_CHANNEL_ID)
-                except discord.HTTPException:
-                    logger.exception("Ticket-Panel-Kanal konnte nicht geladen werden")
-                    return
-            if not isinstance(panel_channel, discord.TextChannel):
-                logger.error("Konfigurierter Ticket-Panel-Kanal ist kein Textkanal")
-                return
+                logger.exception("Bewerbungen konnten nicht wiederhergestellt werden")
+            else:
+                self._applications_restored = True
+
+        try:
+            panel_channel = await self.fetch_channel(PANEL_CHANNEL_ID)
+        except discord.HTTPException:
+            logger.exception(
+                "Ticket-Panel-Kanal konnte nicht geladen werden; "
+                "Slash-Befehle wurden nicht synchronisiert"
+            )
+            return
+        if not isinstance(panel_channel, discord.TextChannel):
+            logger.error("Konfigurierter Ticket-Panel-Kanal ist kein Textkanal")
+            return
 
         if self._synced_guild_id != panel_channel.guild.id:
             guild_ref = discord.Object(id=panel_channel.guild.id)
