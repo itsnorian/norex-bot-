@@ -18,7 +18,7 @@ STAFF_ROLE_ID = 1580250287354937515
 DATABASE_PATH = Path(__file__).with_name("tickets.sqlite3")
 BASE_DIR = Path(__file__).resolve().parent
 STAFF_CALL_INTERVAL = 60 * 60
-PANEL_HANDLER_FALLBACK_DELAY = 0.5
+INTERACTION_ROUTER_DELAY = 0.25
 
 CATEGORIES = {
     "support": ("Support", "🎫"),
@@ -736,14 +736,14 @@ class NeroxBot(discord.Client):
             )
             if interaction.type is discord.InteractionType.component:
                 asyncio.create_task(
-                    self._fallback_ticket_panel_interaction(interaction),
-                    name=f"ticket-panel-fallback-{interaction.id}",
+                    self._route_ticket_component(interaction),
+                    name=f"ticket-component-router-{interaction.id}",
                 )
 
-    async def _fallback_ticket_panel_interaction(
+    async def _route_ticket_component(
         self, interaction: discord.Interaction
     ) -> None:
-        await asyncio.sleep(PANEL_HANDLER_FALLBACK_DELAY)
+        await asyncio.sleep(INTERACTION_ROUTER_DELAY)
         if interaction.response.is_done():
             return
 
@@ -757,20 +757,80 @@ class NeroxBot(discord.Client):
         elif custom_id.startswith("nerox:ticket:open:"):
             category_key = custom_id.removeprefix("nerox:ticket:open:")
 
-        if category_key not in CATEGORIES:
+        if category_key in CATEGORIES:
+            logger.warning(
+                "Panel-View hat Interaktion %s nicht beantwortet; "
+                "route Ticket-Erstellung für Kategorie %s",
+                interaction.id,
+                category_key,
+            )
+            callback = self.open_ticket
+            callback_args = (interaction, category_key)
+        elif custom_id in {
+            "nerox:ticket:close",
+            "nerox:ticket:delete",
+            "nerox:ticket:claim",
+            "nerox:ticket:unclaim",
+            "nerox:ticket:call-staff",
+        }:
+            item = next(
+                (
+                    child
+                    for child in self.ticket_controls.children
+                    if child.custom_id == custom_id
+                ),
+                None,
+            )
+            if item is None:
+                logger.error("Kein Ticket-Button für custom_id=%s registriert", custom_id)
+                await report_interaction_error(
+                    interaction, RuntimeError(f"Unbekannter Ticket-Button: {custom_id}")
+                )
+                return
+            logger.warning(
+                "Ticket-View hat Interaktion %s nicht beantwortet; route Button %s",
+                interaction.id,
+                custom_id,
+            )
+            callback = item.callback
+            callback_args = (interaction,)
+        elif custom_id in {
+            "nerox:ticket:delete:confirm",
+            "nerox:ticket:delete:cancel",
+        }:
+            if interaction.channel_id is None:
+                logger.error("Ticket-Kontext für Button %s fehlt", custom_id)
+                await report_interaction_error(
+                    interaction, RuntimeError("Ticket-Kontext für Löschbutton fehlt")
+                )
+                return
+            view = DeleteConfirmView(self, interaction.channel_id)
+            item = next(
+                (child for child in view.children if child.custom_id == custom_id),
+                None,
+            )
+            if item is None:
+                logger.error("Kein Lösch-Button für custom_id=%s registriert", custom_id)
+                await report_interaction_error(
+                    interaction, RuntimeError(f"Unbekannter Löschbutton: {custom_id}")
+                )
+                return
+            logger.warning(
+                "Bestätigungs-View hat Interaktion %s nicht beantwortet; route %s",
+                interaction.id,
+                custom_id,
+            )
+            callback = item.callback
+            callback_args = (interaction,)
+        else:
             return
 
-        logger.warning(
-            "Panel-View hat Interaktion %s nicht beantwortet; "
-            "verwende Ticket-Fallback für Kategorie %s",
-            interaction.id,
-            category_key,
-        )
         try:
-            await self.open_ticket(interaction, category_key)
+            await callback(*callback_args)
         except Exception as error:
             logger.exception(
-                "Ticket-Fallback für Interaktion %s ist fehlgeschlagen",
+                "Ticket-Callback %s für Interaktion %s ist fehlgeschlagen",
+                custom_id,
                 interaction.id,
             )
             await report_interaction_error(interaction, error)
