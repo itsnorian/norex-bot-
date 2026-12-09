@@ -10,8 +10,10 @@ funktionieren.
 2. Erstelle im Discord Developer Portal einen Bot und aktiviere ihn mit den
    Berechtigungen **Manage Channels**, **View Channels**, **Send Messages**,
    **Read Message History**, **Manage Messages**, **Embed Links** und **Mention
-   @everyone, @here, and All Roles**. Aktiviere den `bot`- und
-   `applications.commands`-Scope beim Einladen.
+   @everyone, @here, and All Roles**. Aktiviere zusätzlich den privilegierten
+   **Message Content Intent** unter **Discord Developer Portal → Bot → Privileged
+   Gateway Intents**; dieser wird für Bewerbungsantworten per DM benötigt.
+   Aktiviere den `bot`- und `applications.commands`-Scope beim Einladen.
 3. Benenne den Bot im Developer Portal `nerox | bot` und lade ihn auf den Nerox-SMP-Server ein.
 4. Erstelle eine `.env`-Datei neben `bot.py` und trage dort
    `DISCORD_TOKEN=DEIN_NEUER_TOKEN` ein. Die vorhandene Token-Datei wird nicht
@@ -29,13 +31,23 @@ absichtlich nicht zu GitHub hochgeladen. Nach dem Setzen der Variable den
 Service neu starten oder neu deployen. Fehlt sie, meldet der Bot dies ausdrücklich
 im Startprotokoll.
 
-Der Bot veröffentlicht beim Start automatisch das Ticket-Panel in Kanal
-`1575942894982922560`. Bei Auswahl eines Bereichs wird sofort ein privater
+Der Bot ersetzt beim Start das alte Ticket-Panel in Kanal `1575942894982922560`
+durch ein neues Panel. Bei Auswahl eines Bereichs wird sofort ein privater
 Ticket-Kanal mit Kategorie und Benutzername in Kategorie `1580254770948743339`
 erstellt. Die erste Nachricht zeigt Ersteller, Erstellungszeit, Anliegen und
 Bereich; der Nutzer beschreibt sein Anliegen direkt im Kanal. Die Rolle
 `1580250287354937515` erhält beim Öffnen und bei einem zulässigen Team-Ruf eine
 Benachrichtigung.
+
+Das Bewerbungs-Panel wird in Kanal `1575943639799046144` veröffentlicht.
+Bewerbungen werden per DM aufgenommen und in `1580291011723395212` zur Prüfung
+gepostet. Dieser Bewerbungs-Kanal muss auf das Team beschränkt sein: der
+Standardrolle `@everyone` den Kanalzugriff entziehen und der Team-Rolle
+`1580250287354937515` Leserechte geben. Antworten und Antwortzeiten enthalten
+private Bewerberdaten. Für dauerhafte Bewerbungsdaten auf Railway ein Volume
+mounten (z. B. `/data`) und `DATABASE_PATH=/data/tickets.sqlite3` als Variable
+setzen; ohne persistentes Volume kann die SQLite-Datei bei Deployments verloren
+gehen.
 
 ## Funktionen
 
@@ -47,11 +59,21 @@ Benachrichtigung.
 - Der Ersteller kann das Team erst nach einer Stunde und anschließend höchstens
   einmal pro Stunde rufen.
 - `/ticket-panel` aktualisiert das Panel; der Befehl ist auf die Team-Rolle beschränkt.
+- Das Bewerbungs-Panel startet ein DM-Gespräch mit 18 Fragen. Der Bewerber kann
+  erst nach der Begrüßung und Bestätigung der Bereitschaft loslegen.
+- Die Antworten, die Zeit pro Frage und die Gesamtantwortzeit werden im
+  geschützten Bewerbungs-Kanal angezeigt. Teammitglieder können mit Begründung
+  annehmen oder ablehnen; die Entscheidung wird dem Bewerber per DM mitgeteilt.
+- Für angenommene Bewerbungen können Administratoren ein privates
+  Gesprächs-Ticket in der Ticket-Kategorie erstellen. Sichtbar ist es nur für
+  den Bewerber, den erstellenden Administrator und Administratoren. Die finale
+  Annahme oder Ablehnung mit Begründung ist Administratoren vorbehalten.
 - `/clear amount:100` löscht für Administratoren bis zu 1.000 Nachrichten aus
   dem aktuellen Textkanal. Es werden höchstens 100 Nachrichten in jedem
   20-Sekunden-Zeitraum gelöscht. Discord erlaubt Massenlöschungen nur für
   Nachrichten der letzten 14 Tage; ältere bleiben bestehen.
-- Panel-Nachricht, Ticketstatus und Ruf-Cooldown bleiben bei Neustarts erhalten.
+- Panel-Nachrichten, Ticketstatus, Bewerbungsfortschritt und Ruf-Cooldown bleiben
+  bei Neustarts erhalten.
 
 Die Bot-Rolle muss in der Server-Rollenliste über der Team-Rolle stehen, wenn
 der Bot auf Team-Tickets zugreifen soll. Die in `bot.py` eingetragenen Kanal-,

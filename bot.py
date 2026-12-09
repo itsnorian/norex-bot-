@@ -16,10 +16,34 @@ from dotenv import load_dotenv
 PANEL_CHANNEL_ID = 1575942894982922560
 TICKET_CATEGORY_ID = 1580254770948743339
 STAFF_ROLE_ID = 1580250287354937515
-DATABASE_PATH = Path(__file__).with_name("tickets.sqlite3")
 BASE_DIR = Path(__file__).resolve().parent
+DATABASE_PATH = Path(
+    os.getenv("DATABASE_PATH", str(BASE_DIR / "tickets.sqlite3"))
+)
+APPLICATION_PANEL_CHANNEL_ID = 1575943639799046144
+APPLICATIONS_CHANNEL_ID = 1580291011723395212
 STAFF_CALL_INTERVAL = 60 * 60
 INTERACTION_ROUTER_DELAY = 0.25
+APPLICATION_QUESTIONS = [
+    "Minecraft-Name und Discord-Name?",
+    "Wie alt bist du?",
+    "Für welche Position bewirbst du dich?",
+    "Wie viele Stunden pro Woche bist du online?",
+    "Zu welchen Zeiten bist du meistens aktiv?",
+    "Wie lange spielst du schon auf NeroxSMP?",
+    "Warst du schon in einem anderen Server-Team? Wenn ja, wo und welche Aufgaben hattest du?",
+    "Welche Plugins oder Tools kennst du? (z. B. LuckPerms, CoreProtect)",
+    "Ein Spieler beleidigt andere im Chat. Wie gehst du vor?",
+    "Du siehst einen Spieler mit Cheats. Was machst du?",
+    "Zwei Spieler streiten um ein Grundstück. Wie löst du das?",
+    "Ein Freund bricht eine Regel. Wie reagierst du?",
+    "Warum möchtest du ins Team?",
+    "Warum sollten wir dich wählen?",
+    "Was würdest du auf NeroxSMP verbessern?",
+    "Was sind deine Stärken und Schwächen?",
+    "Hast du Fragen an uns?",
+    "Bestätigst du, dass alle Angaben stimmen und du dich an die Teamregeln hältst?",
+]
 CLEAR_MAX_MESSAGES = 1000
 CLEAR_BATCH_SIZE = 100
 CLEAR_BATCH_INTERVAL = 20
@@ -49,6 +73,7 @@ if not os.getenv("DISCORD_TOKEN"):
 class TicketStore:
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
+        DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(DATABASE_PATH, timeout=10)
         connection.row_factory = sqlite3.Row
         try:
@@ -86,6 +111,44 @@ class TicketStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS one_open_ticket_per_owner
                 ON tickets (owner_id, guild_id)
                 WHERE status = 'open'
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS applications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    applicant_id INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    current_question INTEGER NOT NULL DEFAULT 0,
+                    question_started_at REAL,
+                    created_at REAL NOT NULL,
+                    submitted_at REAL,
+                    review_channel_id INTEGER,
+                    review_message_id INTEGER,
+                    decision_by INTEGER,
+                    decision_reason TEXT,
+                    interview_channel_id INTEGER
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS one_active_application_per_user
+                ON applications (applicant_id, guild_id)
+                WHERE status IN ('ready', 'in_progress')
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS application_answers (
+                    application_id INTEGER NOT NULL,
+                    question_number INTEGER NOT NULL,
+                    answer TEXT NOT NULL,
+                    elapsed_seconds REAL NOT NULL,
+                    PRIMARY KEY (application_id, question_number),
+                    FOREIGN KEY (application_id) REFERENCES applications(id)
+                )
                 """
             )
 
@@ -167,6 +230,258 @@ class TicketStore:
                 "UPDATE tickets SET status = ? WHERE channel_id = ?",
                 (status, channel_id),
             )
+
+    def create_application(self, guild_id: int, applicant_id: int) -> int:
+        now = time.time()
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO applications
+                    (guild_id, applicant_id, status, current_question, created_at)
+                VALUES (?, ?, 'ready', 0, ?)
+                """,
+                (guild_id, applicant_id, now),
+            )
+            return int(cursor.lastrowid)
+
+    def get_active_application(
+        self, applicant_id: int, guild_id: int
+    ) -> dict[str, int | float | str | None] | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM applications
+                WHERE applicant_id = ? AND guild_id = ?
+                  AND status IN ('ready', 'in_progress')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (applicant_id, guild_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_active_application_for_user(
+        self, applicant_id: int
+    ) -> dict[str, int | float | str | None] | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM applications
+                WHERE applicant_id = ? AND status IN ('ready', 'in_progress')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (applicant_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_application(
+        self, application_id: int
+    ) -> dict[str, int | float | str | None] | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM applications WHERE id = ?", (application_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_application_by_review_message(
+        self, message_id: int
+    ) -> dict[str, int | float | str | None] | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM applications WHERE review_message_id = ?",
+                (message_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def start_application(self, application_id: int) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE applications
+                SET status = 'in_progress', current_question = 1,
+                    question_started_at = ?
+                WHERE id = ? AND status = 'ready'
+                """,
+                (time.time(), application_id),
+            )
+
+    def reset_application_question_timer(self, application_id: int) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE applications SET question_started_at = ?
+                WHERE id = ? AND status = 'in_progress'
+                """,
+                (time.time(), application_id),
+            )
+
+    def cancel_application(self, application_id: int) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE applications SET status = 'cancelled'
+                WHERE id = ? AND status IN ('ready', 'in_progress')
+                """,
+                (application_id,),
+            )
+
+    def save_application_answer(
+        self,
+        application_id: int,
+        question_number: int,
+        answer: str,
+        elapsed_seconds: float,
+    ) -> bool:
+        next_question = question_number + 1
+        is_submitted = next_question > len(APPLICATION_QUESTIONS)
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO application_answers
+                    (application_id, question_number, answer, elapsed_seconds)
+                SELECT id, ?, ?, ?
+                FROM applications
+                WHERE id = ? AND status = 'in_progress' AND current_question = ?
+                """,
+                (
+                    question_number,
+                    answer,
+                    elapsed_seconds,
+                    application_id,
+                    question_number,
+                ),
+            )
+            if cursor.rowcount != 1:
+                return False
+            connection.execute(
+                """
+                UPDATE applications
+                SET current_question = ?,
+                    question_started_at = ?,
+                    status = ?,
+                    submitted_at = ?
+                WHERE id = ?
+                """,
+                (
+                    next_question,
+                    None if is_submitted else time.time(),
+                    "submitted" if is_submitted else "in_progress",
+                    time.time() if is_submitted else None,
+                    application_id,
+                ),
+            )
+        return is_submitted
+
+    def list_application_answers(self, application_id: int) -> list[dict[str, int | float | str]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT question_number, answer, elapsed_seconds
+                FROM application_answers
+                WHERE application_id = ? ORDER BY question_number
+                """,
+                (application_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_application_review_message(
+        self, application_id: int, channel_id: int, message_id: int
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE applications
+                SET review_channel_id = ?, review_message_id = ?
+                WHERE id = ?
+                """,
+                (channel_id, message_id, application_id),
+            )
+
+    def decide_application(
+        self, application_id: int, decision: str, staff_id: int, reason: str
+    ) -> bool:
+        if decision not in {"accepted", "rejected"}:
+            raise ValueError(f"Ungültige Bewerbungsentscheidung: {decision}")
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE applications
+                SET status = ?, decision_by = ?, decision_reason = ?
+                WHERE id = ? AND status = 'submitted'
+                """,
+                (decision, staff_id, reason, application_id),
+            )
+        return cursor.rowcount == 1
+
+    def finalize_application(
+        self, application_id: int, decision: str, admin_id: int, reason: str
+    ) -> bool:
+        if decision not in {"accepted", "rejected"}:
+            raise ValueError(f"Ungültige Bewerbungsentscheidung: {decision}")
+        final_status = "hired" if decision == "accepted" else "rejected"
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE applications
+                SET status = ?, decision_by = ?, decision_reason = ?
+                WHERE id = ? AND status = 'accepted'
+                """,
+                (final_status, admin_id, reason, application_id),
+            )
+        return cursor.rowcount == 1
+
+    def set_interview_channel(self, application_id: int, channel_id: int) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE applications SET interview_channel_id = ? WHERE id = ?",
+                (channel_id, application_id),
+            )
+
+    def get_application_by_interview_channel(
+        self, channel_id: int
+    ) -> dict[str, int | float | str | None] | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM applications WHERE interview_channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_resumable_applications(self) -> list[dict[str, int | float | str | None]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM applications
+                WHERE status IN ('ready', 'in_progress')
+                ORDER BY id
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_submitted_without_review(
+        self,
+    ) -> list[dict[str, int | float | str | None]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM applications
+                WHERE status = 'submitted' AND review_message_id IS NULL
+                ORDER BY id
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_interview_applications(
+        self,
+    ) -> list[dict[str, int | float | str | None]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM applications
+                WHERE interview_channel_id IS NOT NULL AND status = 'accepted'
+                ORDER BY id
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def claim(self, channel_id: int, staff_id: int) -> bool:
         with self.connect() as connection:
@@ -692,20 +1007,834 @@ class TicketControls(discord.ui.View):
         )
 
 
+def application_review_embeds(
+    application_id: int,
+    answers: list[dict[str, int | float | str]],
+    submitted_at: float,
+) -> list[discord.Embed]:
+    sections = [
+        ("Allgemeines", 0, 5),
+        ("Erfahrung", 5, 8),
+        ("Situationen", 8, 12),
+        ("Motivation", 12, 16),
+        ("Abschluss", 16, 18),
+    ]
+    answer_by_number = {int(answer["question_number"]): answer for answer in answers}
+    embeds: list[discord.Embed] = []
+    elapsed_total = 0.0
+    for section, start, end in sections:
+        embed = discord.Embed(
+            title=f"📋 Team-Bewerbung NeroxSMP · #{application_id}",
+            description=(
+                f"**Bereich: {section}**\n"
+                f"Eingereicht: <t:{int(submitted_at)}:F>"
+            )
+            if not embeds
+            else f"**Bereich: {section}**",
+            color=discord.Color.blurple(),
+        )
+        for index in range(start, end):
+            number = index + 1
+            answer = answer_by_number.get(number)
+            if answer is None:
+                continue
+            elapsed = float(answer["elapsed_seconds"])
+            elapsed_total += elapsed
+            text = str(answer["answer"]).strip()
+            if len(text) > 700:
+                text = text[:697] + "..."
+            embed.add_field(
+                name=f"{number}. {APPLICATION_QUESTIONS[index]}",
+                value=f"{text}\n\n⏱️ Antwortzeit: {elapsed:.1f} Sekunden",
+                inline=False,
+            )
+        embed.set_footer(text="Nerox SMP | Interne Bewerbungsübersicht")
+        embeds.append(embed)
+
+    embeds[-1].add_field(
+        name="⏱️ Gesamtzeit",
+        value=f"{elapsed_total:.1f} Sekunden",
+        inline=False,
+    )
+    return embeds
+
+
+class ApplicationPanelView(discord.ui.View):
+    def __init__(self, bot: "NeroxBot") -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    @discord.ui.button(
+        label="Bewerbung starten",
+        emoji="📝",
+        style=discord.ButtonStyle.success,
+        custom_id="nerox:application:start",
+    )
+    async def start(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.bot.begin_application(interaction)
+
+
+class ApplicationReadyView(discord.ui.View):
+    def __init__(self, bot: "NeroxBot") -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    @discord.ui.button(
+        label="Ja, ich bin bereit",
+        emoji="✅",
+        style=discord.ButtonStyle.success,
+        custom_id="nerox:application:ready",
+    )
+    async def ready(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.bot.start_application_answers(interaction)
+
+    @discord.ui.button(
+        label="Abbrechen",
+        emoji="❌",
+        style=discord.ButtonStyle.secondary,
+        custom_id="nerox:application:cancel",
+    )
+    async def cancel(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        application = store.get_active_application_for_user(interaction.user.id)
+        if application is None or application["status"] != "ready":
+            await interaction.response.send_message(
+                "Es gibt keine Bewerbung, die abgebrochen werden kann.",
+                ephemeral=True,
+            )
+            return
+        store.cancel_application(int(application["id"]))
+        await interaction.response.edit_message(
+            content="Bewerbung abgebrochen. Du kannst jederzeit neu starten.",
+            embed=None,
+            view=None,
+        )
+
+
+class ApplicationDecisionModal(discord.ui.Modal):
+    def __init__(
+        self,
+        bot: "NeroxBot",
+        application_id: int,
+        decision: str,
+    ) -> None:
+        title = "Bewerbung annehmen" if decision == "accepted" else "Bewerbung ablehnen"
+        super().__init__(title=title)
+        self.bot = bot
+        self.application_id = application_id
+        self.decision = decision
+        self.interview_final = False
+        self.reason = discord.ui.TextInput(
+            label="Begründung",
+            placeholder="Gib dem Bewerber eine kurze, hilfreiche Begründung.",
+            style=discord.TextStyle.paragraph,
+            min_length=3,
+            max_length=1000,
+            required=True,
+        )
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        authorized = (
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+            if self.interview_final
+            else isinstance(interaction.user, discord.Member)
+            and is_staff(interaction.user)
+        )
+        if not authorized:
+            await interaction.followup.send(
+                "Nur berechtigte Teammitglieder dürfen diese Bewerbung bearbeiten.",
+                ephemeral=True,
+            )
+            return
+
+        application = store.get_application(self.application_id)
+        expected_status = "accepted" if self.interview_final else "submitted"
+        if application is None or application["status"] != expected_status:
+            await interaction.followup.send(
+                "Diese Bewerbung wurde bereits bearbeitet oder nicht gefunden.",
+                ephemeral=True,
+            )
+            return
+        if self.interview_final:
+            decided = store.finalize_application(
+                self.application_id,
+                self.decision,
+                interaction.user.id,
+                str(self.reason.value),
+            )
+        else:
+            decided = store.decide_application(
+                self.application_id,
+                self.decision,
+                interaction.user.id,
+                str(self.reason.value),
+            )
+        if not decided:
+            await interaction.followup.send(
+                "Die Bewerbung wurde gerade bereits bearbeitet.",
+                ephemeral=True,
+            )
+            return
+
+        applicant = self.bot.get_user(int(application["applicant_id"]))
+        if applicant is None:
+            try:
+                applicant = await self.bot.fetch_user(int(application["applicant_id"]))
+            except discord.HTTPException:
+                logger.exception(
+                    "Bewerber %s konnte nicht geladen werden",
+                    application["applicant_id"],
+                )
+                applicant = None
+
+        decision_text = "angenommen" if self.decision == "accepted" else "abgelehnt"
+        if applicant is not None:
+            try:
+                await applicant.send(
+                    f"Deine NeroxSMP-Team-Bewerbung wurde **{decision_text}**.\n"
+                    f"**Begründung:** {self.reason.value}"
+                )
+            except discord.Forbidden:
+                logger.warning(
+                    "DM an Bewerber %s nicht möglich; DMs sind geschlossen",
+                    applicant.id,
+                )
+
+        review_channel_id = application["review_channel_id"]
+        review_message_id = application["review_message_id"]
+        if review_channel_id and review_message_id:
+            channel = self.bot.get_channel(int(review_channel_id))
+            if isinstance(channel, discord.TextChannel):
+                try:
+                    message = await channel.fetch_message(int(review_message_id))
+                    await message.edit(view=None)
+                except discord.HTTPException:
+                    logger.exception(
+                        "Bewerbungsnachricht %s konnte nicht aktualisiert werden",
+                        review_message_id,
+                    )
+
+        await interaction.followup.send(
+            f"Bewerbung #{self.application_id} wurde {decision_text}.",
+            ephemeral=True,
+        )
+
+
+class ApplicationReviewView(discord.ui.View):
+    def __init__(self, bot: "NeroxBot") -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    async def get_application(
+        self, interaction: discord.Interaction
+    ) -> dict[str, int | float | str | None] | None:
+        if interaction.message is None:
+            return None
+        return store.get_application_by_review_message(interaction.message.id)
+
+    @discord.ui.button(
+        label="Annehmen",
+        emoji="✅",
+        style=discord.ButtonStyle.success,
+        custom_id="nerox:application:accept",
+    )
+    async def accept(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.open_decision(interaction, "accepted")
+
+    @discord.ui.button(
+        label="Ablehnen",
+        emoji="❌",
+        style=discord.ButtonStyle.danger,
+        custom_id="nerox:application:reject",
+    )
+    async def reject(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.open_decision(interaction, "rejected")
+
+    async def open_decision(
+        self, interaction: discord.Interaction, decision: str
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            await interaction.response.send_message(
+                "Nur das Nerox-SMP-Team darf Bewerbungen bearbeiten.",
+                ephemeral=True,
+            )
+            return
+        application = await self.get_application(interaction)
+        if application is None or application["status"] != "submitted":
+            await interaction.response.send_message(
+                "Diese Bewerbung wurde bereits bearbeitet oder nicht gefunden.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_modal(
+            ApplicationDecisionModal(self.bot, int(application["id"]), decision)
+        )
+
+    @discord.ui.button(
+        label="Gesprächs-Ticket erstellen",
+        emoji="🎙️",
+        style=discord.ButtonStyle.primary,
+        custom_id="nerox:application:interview",
+        row=1,
+    )
+    async def interview(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if (
+            not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "Nur Administratoren dürfen ein Gesprächs-Ticket erstellen.",
+                ephemeral=True,
+            )
+            return
+        application = await self.get_application(interaction)
+        if application is None or application["status"] != "accepted":
+            await interaction.response.send_message(
+                "Ein Gesprächs-Ticket kann erst für eine angenommene Bewerbung "
+                "erstellt werden.",
+                ephemeral=True,
+            )
+            return
+        await self.bot.create_interview_ticket(interaction, application)
+
+
+class InterviewTicketView(discord.ui.View):
+    def __init__(self, bot: "NeroxBot", application_id: int) -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.application_id = application_id
+
+    @discord.ui.button(
+        label="Annehmen",
+        emoji="✅",
+        style=discord.ButtonStyle.success,
+        custom_id="nerox:interview:accept",
+    )
+    async def accept(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.decide(interaction, "accepted")
+
+    @discord.ui.button(
+        label="Ablehnen",
+        emoji="❌",
+        style=discord.ButtonStyle.danger,
+        custom_id="nerox:interview:reject",
+    )
+    async def reject(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.decide(interaction, "rejected")
+
+    async def decide(self, interaction: discord.Interaction, decision: str) -> None:
+        if (
+            not isinstance(interaction.user, discord.Member)
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "Nur Administratoren dürfen über diese Bewerbung entscheiden.",
+                ephemeral=True,
+            )
+            return
+        application_id = self.application_id
+        if application_id == 0 and interaction.channel_id is not None:
+            application = store.get_application_by_interview_channel(
+                interaction.channel_id
+            )
+            if application is None:
+                await interaction.response.send_message(
+                    "Die Bewerbung zu diesem Gesprächs-Ticket wurde nicht gefunden.",
+                    ephemeral=True,
+                )
+                return
+            application_id = int(application["id"])
+        await interaction.response.send_modal(
+            self._final_decision_modal(application_id, decision)
+        )
+
+    def _final_decision_modal(
+        self, application_id: int, decision: str
+    ) -> ApplicationDecisionModal:
+        modal = ApplicationDecisionModal(self.bot, application_id, decision)
+        modal.interview_final = True
+        return modal
+
+
 class NeroxBot(discord.Client):
     def __init__(self) -> None:
-        super().__init__(intents=discord.Intents.default())
+        intents = discord.Intents.default()
+        intents.message_content = True
+        super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
         self.panel_view = TicketPanel(self)
         self.legacy_panel_view = LegacyTicketPanel(self)
         self.ticket_controls = TicketControls(self)
+        self.application_panel_view = ApplicationPanelView(self)
+        self.application_ready_view = ApplicationReadyView(self)
+        self.application_review_view = ApplicationReviewView(self)
+        self.interview_ticket_view = InterviewTicketView(self, 0)
         self._synced_guild_id: int | None = None
+        self._startup_initialized = False
 
     async def setup_hook(self) -> None:
         store.initialize()
         self.add_view(self.panel_view)
         self.add_view(self.legacy_panel_view)
         self.add_view(self.ticket_controls)
+        self.add_view(self.application_panel_view)
+        self.add_view(self.application_ready_view)
+        self.add_view(self.application_review_view)
+        self.add_view(self.interview_ticket_view)
+
+    async def begin_application(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "Bewerbungen können nur auf dem NeroxSMP-Server gestartet werden.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        existing = store.get_active_application(interaction.user.id, interaction.guild.id)
+        if existing:
+            await interaction.followup.send(
+                "Du hast bereits eine offene Bewerbung. Schau bitte in deine DMs.",
+                ephemeral=True,
+            )
+            return
+        try:
+            application_id = store.create_application(
+                interaction.guild.id, interaction.user.id
+            )
+            await interaction.user.send(
+                embed=discord.Embed(
+                    title="📝 Team-Bewerbung NeroxSMP",
+                    description=(
+                        f"Hallo {interaction.user.mention}! Schön, dass du dich für "
+                        "unser Team interessierst.\n\n"
+                        "Ich stelle dir 18 Fragen nacheinander. Antworte jeweils direkt "
+                        "auf diese DM. Deine Antwortzeiten werden für das Team "
+                        "mitprotokolliert.\n\n"
+                        "Wenn du bereit bist, starte unten. Du kannst vorher abbrechen."
+                    ),
+                    color=discord.Color.blurple(),
+                ),
+                view=self.application_ready_view,
+            )
+        except sqlite3.IntegrityError:
+            logger.exception("Aktive Bewerbung für User %s existiert bereits", interaction.user.id)
+            await interaction.followup.send(
+                "Du hast bereits eine offene Bewerbung. Schau bitte in deine DMs.",
+                ephemeral=True,
+            )
+            return
+        except discord.Forbidden:
+            store.cancel_application(application_id)
+            await interaction.followup.send(
+                "Ich kann dir keine DM senden. Aktiviere Direktnachrichten vom Server "
+                "und starte die Bewerbung erneut.",
+                ephemeral=True,
+            )
+            return
+        except discord.HTTPException:
+            store.cancel_application(application_id)
+            logger.exception("Bewerbungs-DM konnte nicht an User %s gesendet werden", interaction.user.id)
+            await interaction.followup.send(
+                "Die Bewerbungs-DM konnte nicht gesendet werden. Bitte versuche es erneut.",
+                ephemeral=True,
+            )
+            return
+
+        logger.info(
+            "Bewerbung #%s für User %s gestartet",
+            application_id,
+            interaction.user.id,
+        )
+        await interaction.followup.send(
+            "Ich habe dir die Bewerbungsfragen per DM geschickt.",
+            ephemeral=True,
+        )
+
+    async def start_application_answers(
+        self, interaction: discord.Interaction
+    ) -> None:
+        application = store.get_active_application_for_user(interaction.user.id)
+        if application is None or application["status"] != "ready":
+            await interaction.response.send_message(
+                "Es gibt keine vorbereitete Bewerbung. Starte sie bitte über das Panel.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(thinking=True)
+        application_id = int(application["id"])
+        store.start_application(application_id)
+        try:
+            await interaction.user.send(
+                f"**Frage 1/{len(APPLICATION_QUESTIONS)} – Allgemeines**\n"
+                f"{APPLICATION_QUESTIONS[0]}"
+            )
+        except discord.HTTPException:
+            logger.exception("Erste Bewerbungsfrage konnte nicht gesendet werden")
+            store.cancel_application(application_id)
+            await interaction.followup.send(
+                "Die erste Frage konnte nicht gesendet werden. Bitte starte erneut "
+                "und prüfe deine DM-Einstellungen."
+            )
+            return
+        await interaction.followup.send("Los geht's! Beantworte die Frage per DM.")
+
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.bot or message.guild is not None:
+            return
+        application = store.get_active_application_for_user(message.author.id)
+        if application is None:
+            return
+        if application["status"] == "ready":
+            await message.channel.send(
+                "Wenn du bereit bist, drücke zuerst **„Ja, ich bin bereit“** "
+                "in meiner Bewerbungsnachricht."
+            )
+            return
+
+        question_number = int(application["current_question"])
+        if not 1 <= question_number <= len(APPLICATION_QUESTIONS):
+            logger.error(
+                "Ungültige Frage %s bei Bewerbung %s",
+                question_number,
+                application["id"],
+            )
+            return
+        started_at = application["question_started_at"]
+        elapsed = max(0.0, time.time() - float(started_at or time.time()))
+        submitted = store.save_application_answer(
+            int(application["id"]),
+            question_number,
+            message.content.strip() or "[Leere Antwort]",
+            elapsed,
+        )
+        logger.info(
+            "Antwort %s/%s bei Bewerbung #%s gespeichert (%.1f Sekunden)",
+            question_number,
+            len(APPLICATION_QUESTIONS),
+            application["id"],
+            elapsed,
+        )
+        if submitted:
+            try:
+                await self.publish_application(int(application["id"]))
+            except (discord.HTTPException, RuntimeError, sqlite3.Error):
+                logger.exception(
+                    "Abgeschlossene Bewerbung #%s konnte nicht veröffentlicht werden",
+                    application["id"],
+                )
+                await message.channel.send(
+                    "Deine Antworten sind gespeichert, aber die Bewerbung konnte gerade "
+                    "nicht ans Team gesendet werden. Das Team wurde informiert."
+                )
+                return
+            await message.channel.send(
+                "✅ Danke! Deine Bewerbung wurde vollständig gespeichert und ans "
+                "NeroxSMP-Team weitergeleitet."
+            )
+            return
+
+        next_question = question_number + 1
+        section = (
+            "Allgemeines" if next_question <= 5 else
+            "Erfahrung" if next_question <= 8 else
+            "Situationen" if next_question <= 12 else
+            "Motivation" if next_question <= 16 else
+            "Abschluss"
+        )
+        await message.channel.send(
+            f"**Frage {next_question}/{len(APPLICATION_QUESTIONS)} – {section}**\n"
+            f"{APPLICATION_QUESTIONS[next_question - 1]}"
+        )
+
+    async def publish_application(self, application_id: int) -> None:
+        application = store.get_application(application_id)
+        if application is None or application["status"] != "submitted":
+            raise RuntimeError(f"Bewerbung #{application_id} ist nicht einreichbar.")
+        channel = self.get_channel(APPLICATIONS_CHANNEL_ID)
+        if channel is None:
+            channel = await self.fetch_channel(APPLICATIONS_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel):
+            raise RuntimeError("Der Bewerbungs-Kanal ist kein Textkanal.")
+        staff_role = channel.guild.get_role(STAFF_ROLE_ID)
+        if staff_role is None:
+            raise RuntimeError("Die konfigurierte Team-Rolle wurde nicht gefunden.")
+        if channel.permissions_for(channel.guild.default_role).view_channel:
+            raise RuntimeError(
+                "Der Bewerbungs-Kanal ist für @everyone sichtbar. "
+                "Bewerberdaten dürfen dort nicht veröffentlicht werden; "
+                "beschränke den Kanal zuerst auf das Team."
+            )
+        if not channel.permissions_for(staff_role).view_channel:
+            raise RuntimeError(
+                "Die Team-Rolle hat keinen Zugriff auf den Bewerbungs-Kanal."
+            )
+        for role in channel.guild.roles:
+            if (
+                role.is_default()
+                or role.id == staff_role.id
+                or role.permissions.administrator
+            ):
+                continue
+            if channel.permissions_for(role).view_channel:
+                raise RuntimeError(
+                    f"Die Rolle {role.name!r} kann den Bewerbungs-Kanal sehen. "
+                    "Beschränke den Kanal auf Team und Administratoren."
+                )
+        for target, overwrite in channel.overwrites.items():
+            if (
+                isinstance(target, discord.Member)
+                and target.id != (self.user.id if self.user else None)
+                and not target.guild_permissions.administrator
+                and overwrite.view_channel is True
+            ):
+                raise RuntimeError(
+                    "Einzelne Nicht-Administratoren können den Bewerbungs-Kanal "
+                    "sehen. Entferne diese Kanalberechtigung."
+                )
+        answers = store.list_application_answers(application_id)
+        embeds = application_review_embeds(
+            application_id, answers, float(application["submitted_at"])
+        )
+        for embed in embeds:
+            await channel.send(embed=embed)
+
+        applicant = self.get_user(int(application["applicant_id"]))
+        if applicant is None:
+            try:
+                applicant = await self.fetch_user(int(application["applicant_id"]))
+            except discord.HTTPException:
+                logger.exception("Bewerber für Bewerbung #%s nicht gefunden", application_id)
+        summary = discord.Embed(
+            title=f"📨 Neue Team-Bewerbung #{application_id}",
+            description=(
+                f"Bewerber: {applicant.mention if applicant else application['applicant_id']}\n"
+                "Antworten und Antwortzeiten stehen in den Nachrichten darüber."
+            ),
+            color=discord.Color.gold(),
+            timestamp=discord.utils.utcnow(),
+        )
+        review_message = await channel.send(
+            embed=summary,
+            view=self.application_review_view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        store.set_application_review_message(
+            application_id, channel.id, review_message.id
+        )
+        logger.info(
+            "Bewerbung #%s in Kanal %s zur Prüfung veröffentlicht",
+            application_id,
+            channel.id,
+        )
+
+    async def ensure_application_panel(self) -> discord.TextChannel:
+        channel = self.get_channel(APPLICATION_PANEL_CHANNEL_ID)
+        if channel is None:
+            channel = await self.fetch_channel(APPLICATION_PANEL_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel):
+            raise RuntimeError("Der Bewerbungs-Panel-Kanal ist kein Textkanal.")
+        embed = discord.Embed(
+            title="📝 Team-Bewerbung NeroxSMP",
+            description=(
+                "Du möchtest Teil des NeroxSMP-Teams werden?\n\n"
+                "Drücke **Bewerbung starten**. Der Bot stellt dir anschließend "
+                "18 Fragen direkt per DM.\n\n"
+                "📩 Aktiviere Direktnachrichten vom Server, bevor du startest."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Nerox SMP | Ehrliche und vollständige Antworten erwünscht")
+        message_id = store.get_state("application_panel_message_id")
+        message: discord.Message | None = None
+        if message_id:
+            try:
+                message = await channel.fetch_message(int(message_id))
+            except discord.NotFound:
+                message = None
+        if message is None:
+            message = await channel.send(
+                embed=embed, view=self.application_panel_view
+            )
+            store.set_state("application_panel_message_id", str(message.id))
+        else:
+            await message.edit(embed=embed, view=self.application_panel_view)
+        self.add_view(self.application_panel_view, message_id=message.id)
+        return channel
+
+    async def restore_applications(self) -> None:
+        for application in store.list_submitted_without_review():
+            try:
+                await self.publish_application(int(application["id"]))
+            except (discord.HTTPException, RuntimeError, sqlite3.Error):
+                logger.exception(
+                    "Bewerbung #%s konnte nach Neustart nicht veröffentlicht werden",
+                    application["id"],
+                )
+
+        for application in store.list_resumable_applications():
+            applicant = self.get_user(int(application["applicant_id"]))
+            if applicant is None:
+                try:
+                    applicant = await self.fetch_user(int(application["applicant_id"]))
+                except discord.HTTPException:
+                    logger.exception(
+                        "Bewerber für Bewerbung #%s konnte nicht geladen werden",
+                        application["id"],
+                    )
+                    continue
+            try:
+                if application["status"] == "ready":
+                    await applicant.send(
+                        "Deine Bewerbung ist noch nicht gestartet. Wenn du bereit bist, "
+                        "drücke unten auf **Ja, ich bin bereit**.",
+                        view=self.application_ready_view,
+                    )
+                else:
+                    question_number = int(application["current_question"])
+                    if 1 <= question_number <= len(APPLICATION_QUESTIONS):
+                        store.reset_application_question_timer(
+                            int(application["id"])
+                        )
+                        await applicant.send(
+                            "Deine Bewerbung wird fortgesetzt. Bitte beantworte diese "
+                            "Frage per DM:\n"
+                            f"**Frage {question_number}/{len(APPLICATION_QUESTIONS)}**\n"
+                            f"{APPLICATION_QUESTIONS[question_number - 1]}"
+                        )
+            except discord.HTTPException:
+                logger.exception(
+                    "Bewerbungsfortsetzung konnte nicht an User %s gesendet werden",
+                    applicant.id,
+                )
+
+    async def create_interview_ticket(
+        self,
+        interaction: discord.Interaction,
+        application: dict[str, int | float | str | None],
+    ) -> None:
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "Das Gesprächs-Ticket kann nur im Server erstellt werden.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        application_id = int(application["id"])
+        existing_id = application["interview_channel_id"]
+        if existing_id:
+            await interaction.followup.send(
+                f"Für diese Bewerbung gibt es bereits ein Gesprächs-Ticket: <#{existing_id}>",
+                ephemeral=True,
+            )
+            return
+        category = interaction.guild.get_channel(TICKET_CATEGORY_ID)
+        applicant = interaction.guild.get_member(int(application["applicant_id"]))
+        if applicant is None:
+            try:
+                applicant = await interaction.guild.fetch_member(
+                    int(application["applicant_id"])
+                )
+            except discord.HTTPException:
+                logger.exception("Bewerber für Gesprächs-Ticket nicht gefunden")
+                await interaction.followup.send(
+                    "Der Bewerber ist nicht mehr auf dem Server.", ephemeral=True
+                )
+                return
+        if not isinstance(category, discord.CategoryChannel):
+            await interaction.followup.send(
+                "Die konfigurierte Ticket-Kategorie wurde nicht gefunden.",
+                ephemeral=True,
+            )
+            return
+        overwrites: dict[discord.Role | discord.Member, discord.PermissionOverwrite] = {
+            interaction.guild.default_role: discord.PermissionOverwrite(
+                view_channel=False
+            ),
+            applicant: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                attach_files=True,
+            ),
+            interaction.user: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+            ),
+        }
+        bot_member = interaction.guild.me
+        if bot_member:
+            overwrites[bot_member] = discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_channels=True,
+            )
+        channel: discord.TextChannel | None = None
+        try:
+            channel = await interaction.guild.create_text_channel(
+                name=f"gespraech-bewerbung-{application_id}",
+                category=category,
+                overwrites=overwrites,
+                reason=f"Gespräch zu Bewerbung #{application_id}",
+            )
+            await channel.send(
+                content=applicant.mention,
+                embed=discord.Embed(
+                    title=f"🎙️ Bewerbungsgespräch #{application_id}",
+                    description=(
+                        f"Bewerber: {applicant.mention}\n"
+                        f"Erstellt von: {interaction.user.mention}\n\n"
+                        "Hier kann das Gespräch mit dem Bewerber stattfinden. "
+                        "Die finale Entscheidung ist nur für Administratoren."
+                    ),
+                    color=discord.Color.blurple(),
+                ),
+                view=self.interview_ticket_view,
+                allowed_mentions=discord.AllowedMentions(users=[applicant]),
+            )
+            store.set_interview_channel(application_id, channel.id)
+        except (discord.HTTPException, sqlite3.Error):
+            if channel is not None:
+                try:
+                    await channel.delete(
+                        reason="Gesprächs-Ticket konnte nicht initialisiert werden"
+                    )
+                except discord.HTTPException:
+                    logger.exception(
+                        "Unvollständiges Gesprächs-Ticket %s konnte nicht entfernt werden",
+                        channel.id,
+                    )
+            logger.exception(
+                "Gesprächs-Ticket für Bewerbung #%s konnte nicht erstellt werden",
+                application_id,
+            )
+            await interaction.followup.send(
+                "Das Gesprächs-Ticket konnte nicht erstellt werden. Prüfe die Bot-Rechte.",
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            f"Gesprächs-Ticket erstellt: {channel.mention}", ephemeral=True
+        )
 
     async def open_ticket(
         self, interaction: discord.Interaction, category_key: str
@@ -778,11 +1907,11 @@ class NeroxBot(discord.Client):
             )
             if interaction.type is discord.InteractionType.component:
                 asyncio.create_task(
-                    self._route_ticket_component(interaction),
-                    name=f"ticket-component-router-{interaction.id}",
+                    self._route_component_interaction(interaction),
+                    name=f"component-router-{interaction.id}",
                 )
 
-    async def _route_ticket_component(
+    async def _route_component_interaction(
         self, interaction: discord.Interaction
     ) -> None:
         await asyncio.sleep(INTERACTION_ROUTER_DELAY)
@@ -799,7 +1928,67 @@ class NeroxBot(discord.Client):
         elif custom_id.startswith("nerox:ticket:open:"):
             category_key = custom_id.removeprefix("nerox:ticket:open:")
 
-        if category_key in CATEGORIES:
+        if custom_id == "nerox:application:start":
+            callback = self.begin_application
+            callback_args = (interaction,)
+        elif custom_id == "nerox:application:ready":
+            callback = self.start_application_answers
+            callback_args = (interaction,)
+        elif custom_id in {
+            "nerox:application:cancel",
+            "nerox:application:accept",
+            "nerox:application:reject",
+            "nerox:application:interview",
+        }:
+            view = (
+                self.application_ready_view
+                if custom_id == "nerox:application:cancel"
+                else self.application_review_view
+            )
+            item = next(
+                (child for child in view.children if child.custom_id == custom_id),
+                None,
+            )
+            if item is None:
+                await report_interaction_error(
+                    interaction,
+                    RuntimeError(f"Unbekannter Bewerbungs-Button: {custom_id}"),
+                )
+                return
+            callback = item.callback
+            callback_args = (interaction,)
+        elif custom_id in {
+            "nerox:interview:accept",
+            "nerox:interview:reject",
+        }:
+            if interaction.channel_id is None:
+                await report_interaction_error(
+                    interaction, RuntimeError("Gesprächs-Ticket-Kanal fehlt")
+                )
+                return
+            application = store.get_application_by_interview_channel(
+                interaction.channel_id
+            )
+            if application is None:
+                await report_interaction_error(
+                    interaction,
+                    RuntimeError("Bewerbung zu diesem Gesprächs-Ticket nicht gefunden"),
+                )
+                return
+            view = InterviewTicketView(self, int(application["id"]))
+            item = next(
+                (child for child in view.children if child.custom_id == custom_id),
+                None,
+            )
+            if item is None:
+                await report_interaction_error(
+                    interaction,
+                    RuntimeError(f"Unbekannter Interview-Button: {custom_id}"),
+                )
+                return
+            callback = item.callback
+            callback_args = (interaction,)
+        elif category_key in CATEGORIES:
             logger.warning(
                 "Panel-View hat Interaktion %s nicht beantwortet; "
                 "route Ticket-Erstellung für Kategorie %s",
@@ -871,7 +2060,7 @@ class NeroxBot(discord.Client):
             await callback(*callback_args)
         except Exception as error:
             logger.exception(
-                "Ticket-Callback %s für Interaktion %s ist fehlgeschlagen",
+                "Komponenten-Callback %s für Interaktion %s ist fehlgeschlagen",
                 custom_id,
                 interaction.id,
             )
@@ -951,7 +2140,7 @@ class NeroxBot(discord.Client):
             raise
         return channel
 
-    async def ensure_panel(self) -> discord.TextChannel:
+    async def ensure_panel(self, *, recreate: bool = False) -> discord.TextChannel:
         channel = self.get_channel(PANEL_CHANNEL_ID)
         if channel is None:
             channel = await self.fetch_channel(PANEL_CHANNEL_ID)
@@ -979,6 +2168,29 @@ class NeroxBot(discord.Client):
 
         message_id = store.get_state("panel_message_id")
         message: discord.Message | None = None
+        if recreate:
+            previous_messages: dict[int, discord.Message] = {}
+            if message_id:
+                try:
+                    old_message = await channel.fetch_message(int(message_id))
+                except discord.NotFound:
+                    pass
+                else:
+                    if self.user and old_message.author.id == self.user.id:
+                        previous_messages[old_message.id] = old_message
+            if self.user:
+                async for old_message in channel.history(limit=100):
+                    if (
+                        old_message.author.id == self.user.id
+                        and any(
+                            embed.title == "🎟️ Nerox SMP – Ticket-System"
+                            for embed in old_message.embeds
+                        )
+                    ):
+                        previous_messages[old_message.id] = old_message
+            for old_message in previous_messages.values():
+                await old_message.delete(reason="Ticket-Panel beim Bot-Update erneuert")
+            message_id = None
         if message_id:
             try:
                 message = await channel.fetch_message(int(message_id))
@@ -998,11 +2210,26 @@ class NeroxBot(discord.Client):
 
     async def on_ready(self) -> None:
         logger.info("Angemeldet als %s (ID %s)", self.user, self.user.id if self.user else "unbekannt")
-        try:
-            panel_channel = await self.ensure_panel()
-        except (discord.HTTPException, RuntimeError, sqlite3.Error):
-            logger.exception("Ticket-Panel konnte nicht eingerichtet werden")
-            return
+        if not self._startup_initialized:
+            try:
+                panel_channel = await self.ensure_panel(recreate=True)
+                await self.ensure_application_panel()
+                await self.restore_applications()
+            except (discord.HTTPException, RuntimeError, sqlite3.Error):
+                logger.exception("Panels oder Bewerbungen konnten nicht eingerichtet werden")
+                return
+            self._startup_initialized = True
+        else:
+            panel_channel = self.get_channel(PANEL_CHANNEL_ID)
+            if not isinstance(panel_channel, discord.TextChannel):
+                try:
+                    panel_channel = await self.fetch_channel(PANEL_CHANNEL_ID)
+                except discord.HTTPException:
+                    logger.exception("Ticket-Panel-Kanal konnte nicht geladen werden")
+                    return
+            if not isinstance(panel_channel, discord.TextChannel):
+                logger.error("Konfigurierter Ticket-Panel-Kanal ist kein Textkanal")
+                return
 
         if self._synced_guild_id != panel_channel.guild.id:
             guild_ref = discord.Object(id=panel_channel.guild.id)
