@@ -211,14 +211,25 @@ def is_staff(member: discord.Member) -> bool:
     return any(role.id == STAFF_ROLE_ID for role in member.roles)
 
 
-def ticket_embed(category_key: str, issue: str, created_at: int) -> discord.Embed:
+def ticket_embed(
+    category_key: str,
+    issue: str,
+    created_at: int,
+    owner: discord.Member,
+) -> discord.Embed:
     category_name, emoji = CATEGORIES[category_key]
     embed = discord.Embed(
         title=f"{emoji} {category_name} – Ticket",
         color=discord.Color.blurple(),
         timestamp=discord.utils.utcnow(),
     )
+    embed.add_field(
+        name="Ersteller",
+        value=f"{owner.display_name} ({owner.mention})",
+        inline=False,
+    )
     embed.add_field(name="Erstellt", value=f"<t:{created_at}:F>", inline=False)
+    embed.add_field(name="Kategorie", value=category_name, inline=False)
     embed.add_field(name="Anliegen", value=issue, inline=False)
     embed.set_footer(text="Nerox SMP | Ticket-System")
     return embed
@@ -242,69 +253,6 @@ async def report_interaction_error(
             await interaction.response.send_message(message, ephemeral=True)
     except discord.HTTPException:
         logger.exception("Fehlermeldung konnte nicht an den Benutzer gesendet werden")
-
-
-class TicketModal(discord.ui.Modal):
-    def __init__(self, bot: "NeroxBot", category_key: str) -> None:
-        category_name, emoji = CATEGORIES[category_key]
-        super().__init__(title=f"{emoji} {category_name} – Ticket erstellen")
-        self.bot = bot
-        self.category_key = category_key
-        self.issue = discord.ui.TextInput(
-            label="Beschreibe dein Anliegen",
-            placeholder="Was ist passiert bzw. wobei brauchst du Hilfe?",
-            style=discord.TextStyle.paragraph,
-            min_length=5,
-            max_length=1000,
-            required=True,
-        )
-        self.add_item(self.issue)
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        logger.info("Ticket-Formular abgesendet (Interaktion %s)", interaction.id)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        guild = interaction.guild
-        if guild is None or not isinstance(interaction.user, discord.Member):
-            await interaction.followup.send(
-                "Tickets können nur auf dem Nerox-SMP-Server erstellt werden.",
-                ephemeral=True,
-            )
-            return
-
-        existing_channel_id = store.active_ticket_for(interaction.user.id, guild.id)
-        if existing_channel_id:
-            await interaction.followup.send(
-                f"Du hast bereits ein offenes Ticket: <#{existing_channel_id}>",
-                ephemeral=True,
-            )
-            return
-
-        try:
-            channel = await self.bot.create_ticket_channel(
-                guild, interaction.user, self.category_key, str(self.issue.value)
-            )
-        except (discord.HTTPException, RuntimeError, sqlite3.Error):
-            logger.exception("Ticket konnte für User %s nicht erstellt werden", interaction.user.id)
-            await interaction.followup.send(
-                "Das Ticket konnte nicht erstellt werden. Bitte versuche es später erneut "
-                "oder melde dich direkt beim Team.",
-                ephemeral=True,
-            )
-            return
-
-        logger.info(
-            "Ticket-Kanal %s für Interaktion %s erstellt",
-            channel.id,
-            interaction.id,
-        )
-        await interaction.followup.send(
-            f"Dein Ticket wurde erstellt: {channel.mention}", ephemeral=True
-        )
-
-    async def on_error(
-        self, interaction: discord.Interaction, error: Exception
-    ) -> None:
-        await report_interaction_error(interaction, error)
 
 
 class TicketPanel(discord.ui.View):
@@ -337,12 +285,7 @@ class LegacyTicketPanel(discord.ui.View):
             async def callback(
                 interaction: discord.Interaction, key: str = category_key
             ) -> None:
-                if interaction.guild is None:
-                    await interaction.response.send_message(
-                        "Dieses Panel funktioniert nur auf dem Server.", ephemeral=True
-                    )
-                    return
-                await interaction.response.send_modal(TicketModal(self.bot, key))
+                await self.bot.open_ticket(interaction, key)
 
             button.callback = callback
             self.add_item(button)
@@ -392,7 +335,7 @@ class TicketCategorySelect(discord.ui.Select):
             )
             return
 
-        await interaction.response.send_modal(TicketModal(self.bot, category_key))
+        await self.bot.open_ticket(interaction, category_key)
 
 
 class DeleteConfirmView(discord.ui.View):
@@ -720,6 +663,62 @@ class NeroxBot(discord.Client):
         self.add_view(self.legacy_panel_view)
         self.add_view(self.ticket_controls)
 
+    async def open_ticket(
+        self, interaction: discord.Interaction, category_key: str
+    ) -> None:
+        if (
+            interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+            or category_key not in CATEGORIES
+        ):
+            await interaction.response.send_message(
+                "Dieses Ticket kann auf diesem Server nicht erstellt werden.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        owner = interaction.user
+        guild = interaction.guild
+        try:
+            existing_channel_id = store.active_ticket_for(owner.id, guild.id)
+            if existing_channel_id:
+                await interaction.followup.send(
+                    f"Du hast bereits ein offenes Ticket: <#{existing_channel_id}>",
+                    ephemeral=True,
+                )
+                return
+
+            channel = await self.create_ticket_channel(
+                guild,
+                owner,
+                category_key,
+                "Bitte beschreibe dein konkretes Anliegen direkt in diesem Kanal.",
+            )
+        except (discord.HTTPException, RuntimeError, sqlite3.Error):
+            logger.exception(
+                "Ticket der Kategorie %s konnte für User %s nicht erstellt werden",
+                category_key,
+                owner.id,
+            )
+            await interaction.followup.send(
+                "Der Ticket-Kanal konnte nicht erstellt werden. "
+                "Bitte prüfe die Bot-Rechte oder wende dich direkt ans Team.",
+                ephemeral=True,
+            )
+            return
+
+        logger.info(
+            "Ticket-Kanal %s für User %s und Interaktion %s erstellt",
+            channel.id,
+            owner.id,
+            interaction.id,
+        )
+        await interaction.followup.send(
+            f"Dein {CATEGORIES[category_key][0]}-Ticket wurde erstellt: {channel.mention}",
+            ephemeral=True,
+        )
+
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         if interaction.type in (
             discord.InteractionType.application_command,
@@ -787,8 +786,11 @@ class NeroxBot(discord.Client):
         created_at = int(time.time())
         try:
             await channel.send(
-                content=staff_role.mention,
-                embed=ticket_embed(category_key, issue, created_at),
+                content=(
+                    f"{staff_role.mention} Neues **{CATEGORIES[category_key][0]}**-Ticket "
+                    f"von {owner.mention}."
+                ),
+                embed=ticket_embed(category_key, issue, created_at, owner),
                 view=self.ticket_controls,
                 allowed_mentions=discord.AllowedMentions(
                     roles=[staff_role], users=False, everyone=False
@@ -815,8 +817,8 @@ class NeroxBot(discord.Client):
         panel_embed = discord.Embed(
             title="🎟️ Nerox SMP – Ticket-System",
             description=(
-                "Wähle unten den passenden Bereich aus. Beschreibe dein Anliegen "
-                "im Formular; danach wird ein privater Ticket-Kanal erstellt.\n\n"
+                "Wähle unten den passenden Bereich aus. Dein privater Ticket-Kanal "
+                "wird sofort erstellt. Beschreibe dein Anliegen anschließend direkt dort.\n\n"
                 "🔒 Sichtbar sind nur du und das Nerox-SMP-Team."
             ),
             color=discord.Color.blurple(),

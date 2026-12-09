@@ -29,15 +29,19 @@ Service neu starten oder neu deployen. Fehlt sie, meldet der Bot dies ausdrückl
 im Startprotokoll.
 
 Der Bot veröffentlicht beim Start automatisch das Ticket-Panel in Kanal
-`1575942894982922560`. Ticket-Kanäle werden in Kategorie `1580254770948743339`
-erstellt. Die Rolle `1580250287354937515` erhält beim Öffnen und bei einem
-zulässigen Team-Ruf eine Benachrichtigung.
+`1575942894982922560`. Bei Auswahl eines Bereichs wird sofort ein privater
+Ticket-Kanal mit Kategorie und Benutzername in Kategorie `1580254770948743339`
+erstellt. Die erste Nachricht zeigt Ersteller, Erstellungszeit, Anliegen und
+Bereich; der Nutzer beschreibt sein Anliegen direkt im Kanal. Die Rolle
+`1580250287354937515` erhält beim Öffnen und bei einem zulässigen Team-Ruf eine
+Benachrichtigung.
 
 ## Funktionen
 
 - Kategorien: Support, Entbannung, Hilfe, Spieler melden und Bug melden
 - Ticket-Kanäle sind nur für den Ersteller, das Team und den Bot sichtbar.
-- Die Startnachricht enthält Erstellungszeit und Anliegen.
+- Die Kanäle werden direkt beim Auswählen eines Bereichs ohne Formular erstellt.
+- Die Startnachricht enthält Ersteller, Kategorie, Erstellungszeit und einen Hinweis zum Anliegen.
 - Team-Buttons: Ticket schließen, Ticket löschen (mit Bestätigung), claimen und Claim aufheben.
 - Der Ersteller kann das Team erst nach einer Stunde und anschließend höchstens
   einmal pro Stunde rufen.
