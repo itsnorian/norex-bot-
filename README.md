@@ -44,10 +44,10 @@ im Ticket-Panel-Kanal zusätzlich **Manage Messages**.
 
 Das Bewerbungs-Panel wird in Kanal `1575943639799046144` veröffentlicht.
 Bewerbungen werden per DM aufgenommen und in `1580291011723395212` zur Prüfung
-gepostet. Dieser Bewerbungs-Kanal muss auf das Team beschränkt sein: der
-Standardrolle `@everyone` den Kanalzugriff entziehen und der Team-Rolle
-`1580250287354937515` Leserechte geben. Antworten und Antwortzeiten enthalten
-private Bewerberdaten. Für dauerhafte Bewerbungsdaten auf Railway ein Volume
+gepostet. Der Bot benötigt zum Posten keine konfigurierte Team-Rolle oder
+Rollenfreigabe für den Kanal. Bewerbungsantworten enthalten private Daten:
+`@everyone` darf den Kanal nicht sehen; Personen, die prüfen sollen, benötigen
+in Discord trotzdem Leserechte. Für dauerhafte Bewerbungsdaten auf Railway ein Volume
 mounten (z. B. `/data`) und `DATABASE_PATH=/data/tickets.sqlite3` als Variable
 setzen; ohne persistentes Volume kann die SQLite-Datei bei Deployments verloren
 gehen.
@@ -73,10 +73,14 @@ aktuellen Textkanal erstellen oder dort aktualisieren.
 - Die Antworten, die Zeit pro Frage und die Gesamtantwortzeit werden im
   geschützten Bewerbungs-Kanal angezeigt. Teammitglieder können mit Begründung
   annehmen oder ablehnen; die Entscheidung wird dem Bewerber per DM mitgeteilt.
-- Für angenommene Bewerbungen können Administratoren ein privates
-  Gesprächs-Ticket in der Ticket-Kategorie erstellen. Sichtbar ist es nur für
-  den Bewerber, den erstellenden Administrator und Administratoren. Die finale
-  Annahme oder Ablehnung mit Begründung ist Administratoren vorbehalten.
+- Für Bewerbungen können Teammitglieder ein privates
+  Gesprächs-Ticket bereits vor einer Entscheidung erstellen. Sichtbar ist es
+  für den Bewerber und den erstellenden Teammitarbeiter; Administratoren können
+  es ebenfalls sehen und entscheiden dort mit Begründung über Annahme oder
+  Ablehnung. Die Entscheidung im Gesprächs-Ticket ist direkt final und benötigt
+  keine vorherige Annahme.
+- Nicht abgeschlossene Bewerbungen werden nach fünf Minuten ohne Antwort
+  automatisch abgebrochen.
 - `/clear amount:100` löscht für Administratoren bis zu 1.000 Nachrichten aus
   dem aktuellen Textkanal. Es werden höchstens 100 Nachrichten in jedem
   20-Sekunden-Zeitraum gelöscht. Discord erlaubt Massenlöschungen nur für

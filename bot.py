@@ -24,6 +24,7 @@ APPLICATION_PANEL_CHANNEL_ID = 1575943639799046144
 APPLICATIONS_CHANNEL_ID = 1580291011723395212
 STAFF_CALL_INTERVAL = 60 * 60
 INTERACTION_ROUTER_DELAY = 0.25
+APPLICATION_INACTIVITY_TIMEOUT = 5 * 60
 APPLICATION_QUESTIONS = [
     "Minecraft-Name und Discord-Name?",
     "Wie alt bist du?",
@@ -128,10 +129,21 @@ class TicketStore:
                     review_message_id INTEGER,
                     decision_by INTEGER,
                     decision_reason TEXT,
-                    interview_channel_id INTEGER
+                    interview_channel_id INTEGER,
+                    interview_message_id INTEGER
                 )
                 """
             )
+            application_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(applications)"
+                ).fetchall()
+            }
+            if "interview_message_id" not in application_columns:
+                connection.execute(
+                    "ALTER TABLE applications ADD COLUMN interview_message_id INTEGER"
+                )
             connection.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_application_per_user
@@ -228,12 +240,16 @@ class TicketStore:
             )
         return cursor.rowcount == 1
 
-    def mark_deleted(self, channel_id: int) -> None:
+    def mark_deleted(self, channel_id: int) -> bool:
         with self.connect() as connection:
-            connection.execute(
-                "UPDATE tickets SET status = 'deleted' WHERE channel_id = ?",
+            cursor = connection.execute(
+                """
+                UPDATE tickets SET status = 'deleted'
+                WHERE channel_id = ? AND status IN ('open', 'closed')
+                """,
                 (channel_id,),
             )
+        return cursor.rowcount == 1
 
     def restore_status(self, channel_id: int, status: str) -> None:
         with self.connect() as connection:
@@ -315,16 +331,6 @@ class TicketStore:
                 (time.time(), application_id),
             )
 
-    def reset_application_question_timer(self, application_id: int) -> None:
-        with self.connect() as connection:
-            connection.execute(
-                """
-                UPDATE applications SET question_started_at = ?
-                WHERE id = ? AND status = 'in_progress'
-                """,
-                (time.time(), application_id),
-            )
-
     def cancel_application(self, application_id: int) -> None:
         with self.connect() as connection:
             connection.execute(
@@ -334,6 +340,27 @@ class TicketStore:
                 """,
                 (application_id,),
             )
+
+    def expire_inactive_application(self, application_id: int, now: float) -> bool:
+        cutoff = now - APPLICATION_INACTIVITY_TIMEOUT
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE applications
+                SET status = 'cancelled'
+                WHERE id = ?
+                  AND (
+                    (status = 'ready' AND created_at <= ?)
+                    OR (
+                        status = 'in_progress'
+                        AND question_started_at IS NOT NULL
+                        AND question_started_at <= ?
+                    )
+                  )
+                """,
+                (application_id, cutoff, cutoff),
+            )
+        return cursor.rowcount == 1
 
     def save_application_answer(
         self,
@@ -462,7 +489,7 @@ class TicketStore:
                 """
                 UPDATE applications
                 SET status = ?, decision_by = ?, decision_reason = ?
-                WHERE id = ? AND status = 'accepted'
+                WHERE id = ? AND status IN ('submitted', 'accepted')
                 """,
                 (final_status, admin_id, reason, application_id),
             )
@@ -473,6 +500,13 @@ class TicketStore:
             connection.execute(
                 "UPDATE applications SET interview_channel_id = ? WHERE id = ?",
                 (channel_id, application_id),
+            )
+
+    def set_interview_message(self, application_id: int, message_id: int) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE applications SET interview_message_id = ? WHERE id = ?",
+                (message_id, application_id),
             )
 
     def get_application_by_interview_channel(
@@ -516,7 +550,8 @@ class TicketStore:
             rows = connection.execute(
                 """
                 SELECT * FROM applications
-                WHERE interview_channel_id IS NOT NULL AND status = 'accepted'
+                WHERE interview_channel_id IS NOT NULL
+                  AND status IN ('submitted', 'accepted')
                 ORDER BY id
                 """
             ).fetchall()
@@ -606,7 +641,9 @@ async def delete_recent_messages(
 
 
 def is_staff(member: discord.Member) -> bool:
-    return any(role.id == STAFF_ROLE_ID for role in member.roles)
+    return member.guild_permissions.administrator or any(
+        role.id == STAFF_ROLE_ID for role in member.roles
+    )
 
 
 def ticket_embed(
@@ -779,8 +816,28 @@ class DeleteConfirmView(discord.ui.View):
                 "Dieses Ticket wurde nicht gefunden.", ephemeral=True
             )
             return
+        if interaction.guild is None or interaction.guild.me is None:
+            await interaction.followup.send(
+                "Der Bot konnte seine Server-Berechtigungen nicht prüfen.",
+                ephemeral=True,
+            )
+            return
+        if not interaction.channel.permissions_for(
+            interaction.guild.me
+        ).manage_channels:
+            await interaction.followup.send(
+                "Dem Bot fehlt in diesem Ticket die Berechtigung "
+                "„Kanäle verwalten“.",
+                ephemeral=True,
+            )
+            return
 
-        store.mark_deleted(self.channel_id)
+        if not store.mark_deleted(self.channel_id):
+            await interaction.followup.send(
+                "Dieses Ticket wird bereits gelöscht oder wurde schon gelöscht.",
+                ephemeral=True,
+            )
+            return
         try:
             await interaction.channel.delete(reason=f"Ticket von {interaction.user} gelöscht")
         except discord.HTTPException:
@@ -1148,6 +1205,7 @@ class ApplicationReadyView(discord.ui.View):
             )
             return
         store.cancel_application(int(application["id"]))
+        self.bot.cancel_application_timeout(int(application["id"]))
         await interaction.response.edit_message(
             content="Bewerbung abgebrochen. Du kannst jederzeit neu starten.",
             embed=None,
@@ -1195,8 +1253,12 @@ class ApplicationDecisionModal(discord.ui.Modal):
             return
 
         application = store.get_application(self.application_id)
-        expected_status = "accepted" if self.interview_final else "submitted"
-        if application is None or application["status"] != expected_status:
+        allowed_statuses = (
+            {"submitted", "accepted"}
+            if self.interview_final
+            else {"submitted"}
+        )
+        if application is None or application["status"] not in allowed_statuses:
             await interaction.followup.send(
                 "Diese Bewerbung wurde bereits bearbeitet oder nicht gefunden.",
                 ephemeral=True,
@@ -1259,6 +1321,31 @@ class ApplicationDecisionModal(discord.ui.Modal):
                     logger.exception(
                         "Bewerbungsnachricht %s konnte nicht aktualisiert werden",
                         review_message_id,
+                    )
+
+        if self.interview_final and application["interview_channel_id"]:
+            interview_channel = self.bot.get_channel(
+                int(application["interview_channel_id"])
+            )
+            interview_message_id = application["interview_message_id"]
+            if (
+                isinstance(interview_channel, discord.TextChannel)
+                and interview_message_id
+            ):
+                try:
+                    interview_message = await interview_channel.fetch_message(
+                        int(interview_message_id)
+                    )
+                    await interview_message.edit(view=None)
+                    await interview_channel.send(
+                        f"✅ Finale Entscheidung: **{decision_text}**.\n"
+                        f"**Begründung:** {self.reason.value}"
+                    )
+                except discord.HTTPException:
+                    logger.exception(
+                        "Finale Entscheidung konnte im Gesprächs-Ticket "
+                        "für Bewerbung #%s nicht angezeigt werden",
+                        self.application_id,
                     )
 
         await interaction.followup.send(
@@ -1333,18 +1420,20 @@ class ApplicationReviewView(discord.ui.View):
     ) -> None:
         if (
             not isinstance(interaction.user, discord.Member)
-            or not interaction.user.guild_permissions.administrator
+            or not is_staff(interaction.user)
         ):
             await interaction.response.send_message(
-                "Nur Administratoren dürfen ein Gesprächs-Ticket erstellen.",
+                "Nur das Nerox-SMP-Team darf ein Gesprächs-Ticket erstellen.",
                 ephemeral=True,
             )
             return
         application = await self.get_application(interaction)
-        if application is None or application["status"] != "accepted":
+        if application is None or application["status"] not in {
+            "submitted",
+            "accepted",
+        }:
             await interaction.response.send_message(
-                "Ein Gesprächs-Ticket kann erst für eine angenommene Bewerbung "
-                "erstellt werden.",
+                "Für diese Bewerbung kann kein Gesprächs-Ticket erstellt werden.",
                 ephemeral=True,
             )
             return
@@ -1430,6 +1519,7 @@ class NeroxBot(discord.Client):
         self._ticket_panel_ready = False
         self._application_panel_ready = False
         self._applications_restored = False
+        self._application_timeout_tasks: dict[int, asyncio.Task[None]] = {}
 
     async def setup_hook(self) -> None:
         store.initialize()
@@ -1440,6 +1530,81 @@ class NeroxBot(discord.Client):
         self.add_view(self.application_ready_view)
         self.add_view(self.application_review_view)
         self.add_view(self.interview_ticket_view)
+
+    def cancel_application_timeout(self, application_id: int) -> None:
+        task = self._application_timeout_tasks.pop(application_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def schedule_application_timeout(self, application_id: int) -> None:
+        application = store.get_application(application_id)
+        if application is None or application["status"] not in {"ready", "in_progress"}:
+            self.cancel_application_timeout(application_id)
+            return
+        started_at = (
+            float(application["created_at"])
+            if application["status"] == "ready"
+            else application["question_started_at"]
+        )
+        if started_at is None:
+            logger.error(
+                "Bewerbung #%s hat keinen Zeitstempel für den Inaktivitäts-Timeout",
+                application_id,
+            )
+            return
+        self.cancel_application_timeout(application_id)
+        task = asyncio.create_task(
+            self._expire_application_after_inactivity(
+                application_id, float(started_at)
+            ),
+            name=f"application-timeout-{application_id}",
+        )
+        self._application_timeout_tasks[application_id] = task
+
+    async def _expire_application_after_inactivity(
+        self, application_id: int, started_at: float
+    ) -> None:
+        current_task = asyncio.current_task()
+        try:
+            remaining = (
+                started_at + APPLICATION_INACTIVITY_TIMEOUT - time.time()
+            )
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+            if not store.expire_inactive_application(application_id, time.time()):
+                return
+            logger.info(
+                "Bewerbung #%s nach fünf Minuten Inaktivität abgebrochen",
+                application_id,
+            )
+            application = store.get_application(application_id)
+            if application is None:
+                return
+            applicant = self.get_user(int(application["applicant_id"]))
+            if applicant is None:
+                try:
+                    applicant = await self.fetch_user(
+                        int(application["applicant_id"])
+                    )
+                except discord.HTTPException:
+                    logger.exception(
+                        "Bewerber für abgelaufene Bewerbung #%s konnte nicht geladen werden",
+                        application_id,
+                    )
+                    return
+            try:
+                await applicant.send(
+                    "Deine NeroxSMP-Bewerbung wurde nach fünf Minuten ohne Antwort "
+                    "abgebrochen. Du kannst jederzeit eine neue Bewerbung starten."
+                )
+            except discord.HTTPException:
+                logger.exception(
+                    "Abbruchnachricht für Bewerbung #%s konnte nicht gesendet werden",
+                    application_id,
+                )
+        finally:
+            if self._application_timeout_tasks.get(application_id) is current_task:
+                self._application_timeout_tasks.pop(application_id, None)
 
     async def begin_application(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
@@ -1499,6 +1664,7 @@ class NeroxBot(discord.Client):
             )
             return
 
+        self.schedule_application_timeout(application_id)
         logger.info(
             "Bewerbung #%s für User %s gestartet",
             application_id,
@@ -1519,8 +1685,16 @@ class NeroxBot(discord.Client):
                 ephemeral=True,
             )
             return
-        await interaction.response.defer(thinking=True)
         application_id = int(application["id"])
+        if store.expire_inactive_application(application_id, time.time()):
+            self.cancel_application_timeout(application_id)
+            await interaction.response.send_message(
+                "Diese Bewerbung wurde nach fünf Minuten ohne Aktivität abgebrochen. "
+                "Starte bei Bedarf eine neue Bewerbung über das Panel.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(thinking=True)
         store.start_application(application_id)
         try:
             await interaction.user.send(
@@ -1530,11 +1704,13 @@ class NeroxBot(discord.Client):
         except discord.HTTPException:
             logger.exception("Erste Bewerbungsfrage konnte nicht gesendet werden")
             store.cancel_application(application_id)
+            self.cancel_application_timeout(application_id)
             await interaction.followup.send(
                 "Die erste Frage konnte nicht gesendet werden. Bitte starte erneut "
                 "und prüfe deine DM-Einstellungen."
             )
             return
+        self.schedule_application_timeout(application_id)
         await interaction.followup.send("Los geht's! Beantworte die Frage per DM.")
 
     async def on_message(self, message: discord.Message) -> None:
@@ -1542,6 +1718,14 @@ class NeroxBot(discord.Client):
             return
         application = store.get_active_application_for_user(message.author.id)
         if application is None:
+            return
+        application_id = int(application["id"])
+        if store.expire_inactive_application(application_id, time.time()):
+            self.cancel_application_timeout(application_id)
+            await message.channel.send(
+                "Deine Bewerbung wurde nach fünf Minuten ohne Antwort abgebrochen. "
+                "Du kannst über das Panel eine neue starten."
+            )
             return
         if application["status"] == "ready":
             await message.channel.send(
@@ -1574,8 +1758,9 @@ class NeroxBot(discord.Client):
             elapsed,
         )
         if submitted:
+            self.cancel_application_timeout(application_id)
             try:
-                await self.publish_application(int(application["id"]))
+                await self.publish_application(application_id)
             except (discord.HTTPException, RuntimeError, sqlite3.Error):
                 logger.exception(
                     "Abgeschlossene Bewerbung #%s konnte nicht veröffentlicht werden",
@@ -1593,6 +1778,7 @@ class NeroxBot(discord.Client):
             )
             return
 
+        self.schedule_application_timeout(application_id)
         next_question = question_number + 1
         section = (
             "Allgemeines" if next_question <= 5 else
@@ -1620,42 +1806,12 @@ class NeroxBot(discord.Client):
                 "Der konfigurierte Bewerbungs-Kanal liegt nicht auf dem Server, "
                 f"auf dem Bewerbung #{application_id} gestartet wurde."
             )
-        staff_role = channel.guild.get_role(STAFF_ROLE_ID)
-        if staff_role is None:
-            raise RuntimeError("Die konfigurierte Team-Rolle wurde nicht gefunden.")
         if channel.permissions_for(channel.guild.default_role).view_channel:
             raise RuntimeError(
                 "Der Bewerbungs-Kanal ist für @everyone sichtbar. "
                 "Bewerberdaten dürfen dort nicht veröffentlicht werden; "
                 "beschränke den Kanal zuerst auf das Team."
             )
-        if not channel.permissions_for(staff_role).view_channel:
-            raise RuntimeError(
-                "Die Team-Rolle hat keinen Zugriff auf den Bewerbungs-Kanal."
-            )
-        for role in channel.guild.roles:
-            if (
-                role.is_default()
-                or role.id == staff_role.id
-                or role.permissions.administrator
-            ):
-                continue
-            if channel.permissions_for(role).view_channel:
-                raise RuntimeError(
-                    f"Die Rolle {role.name!r} kann den Bewerbungs-Kanal sehen. "
-                    "Beschränke den Kanal auf Team und Administratoren."
-                )
-        for target, overwrite in channel.overwrites.items():
-            if (
-                isinstance(target, discord.Member)
-                and target.id != (self.user.id if self.user else None)
-                and not target.guild_permissions.administrator
-                and overwrite.view_channel is True
-            ):
-                raise RuntimeError(
-                    "Einzelne Nicht-Administratoren können den Bewerbungs-Kanal "
-                    "sehen. Entferne diese Kanalberechtigung."
-                )
         bot_member = channel.guild.me
         if bot_member is None:
             raise RuntimeError("Die Bot-Mitgliedschaft im Bewerbungs-Server fehlt.")
@@ -1808,6 +1964,8 @@ class NeroxBot(discord.Client):
                 )
 
         for application in store.list_resumable_applications():
+            application_id = int(application["id"])
+            self.schedule_application_timeout(application_id)
             applicant = self.get_user(int(application["applicant_id"]))
             if applicant is None:
                 try:
@@ -1818,19 +1976,22 @@ class NeroxBot(discord.Client):
                         application["id"],
                     )
                     continue
+            current_application = store.get_application(application_id)
+            if (
+                current_application is None
+                or current_application["status"] not in {"ready", "in_progress"}
+            ):
+                continue
             try:
-                if application["status"] == "ready":
+                if current_application["status"] == "ready":
                     await applicant.send(
                         "Deine Bewerbung ist noch nicht gestartet. Wenn du bereit bist, "
                         "drücke unten auf **Ja, ich bin bereit**.",
                         view=self.application_ready_view,
                     )
                 else:
-                    question_number = int(application["current_question"])
+                    question_number = int(current_application["current_question"])
                     if 1 <= question_number <= len(APPLICATION_QUESTIONS):
-                        store.reset_application_question_timer(
-                            int(application["id"])
-                        )
                         await applicant.send(
                             "Deine Bewerbung wird fortgesetzt. Bitte beantworte diese "
                             "Frage per DM:\n"
@@ -1914,7 +2075,7 @@ class NeroxBot(discord.Client):
                 overwrites=overwrites,
                 reason=f"Gespräch zu Bewerbung #{application_id}",
             )
-            await channel.send(
+            interview_message = await channel.send(
                 content=applicant.mention,
                 embed=discord.Embed(
                     title=f"🎙️ Bewerbungsgespräch #{application_id}",
@@ -1930,6 +2091,7 @@ class NeroxBot(discord.Client):
                 allowed_mentions=discord.AllowedMentions(users=[applicant]),
             )
             store.set_interview_channel(application_id, channel.id)
+            store.set_interview_message(application_id, interview_message.id)
         except (discord.HTTPException, sqlite3.Error):
             if channel is not None:
                 try:
