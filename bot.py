@@ -845,6 +845,11 @@ class NeroxBot(discord.Client):
             store.set_state("panel_message_id", str(message.id))
         else:
             await message.edit(embed=panel_embed, view=self.panel_view)
+        self.add_view(self.panel_view, message_id=message.id)
+        logger.info(
+            "Ticket-Dropdown für Panel-Nachricht %s registriert",
+            message.id,
+        )
         return channel
 
     async def on_ready(self) -> None:
