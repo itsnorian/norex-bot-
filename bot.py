@@ -1387,7 +1387,7 @@ class NeroxBot(discord.Client):
         self.application_ready_view = ApplicationReadyView(self)
         self.application_review_view = ApplicationReviewView(self)
         self.interview_ticket_view = InterviewTicketView(self, 0)
-        self._synced_guild_id: int | None = None
+        self._synced_guild_ids: set[int] = set()
         self._ticket_panel_ready = False
         self._application_panel_ready = False
         self._applications_restored = False
@@ -2253,6 +2253,39 @@ class NeroxBot(discord.Client):
 
     async def on_ready(self) -> None:
         logger.info("Angemeldet als %s (ID %s)", self.user, self.user.id if self.user else "unbekannt")
+        commands = self.tree.get_commands()
+        if not commands:
+            logger.error("Keine Slash-Befehle registriert; Discord-Sync übersprungen")
+        elif not self.guilds:
+            logger.error(
+                "Der Bot ist mit keinem Discord-Server verbunden; "
+                "Slash-Befehle konnten nicht synchronisiert werden"
+            )
+        else:
+            for guild in self.guilds:
+                if guild.id in self._synced_guild_ids:
+                    continue
+                guild_ref = discord.Object(id=guild.id)
+                self.tree.copy_global_to(guild=guild_ref)
+                try:
+                    synced_commands = await self.tree.sync(guild=guild_ref)
+                except discord.HTTPException:
+                    logger.exception(
+                        "Slash-Befehle für Server %s (%s) konnten nicht "
+                        "synchronisiert werden. Prüfe den applications.commands "
+                        "Invite-Scope und die Discord-Berechtigungen.",
+                        guild.name,
+                        guild.id,
+                    )
+                else:
+                    self._synced_guild_ids.add(guild.id)
+                    logger.info(
+                        "Slash-Befehle für Server %s (%s) synchronisiert: %s",
+                        guild.name,
+                        guild.id,
+                        ", ".join(command.name for command in synced_commands),
+                    )
+
         if not self._ticket_panel_ready:
             try:
                 await self.ensure_panel(recreate=True)
@@ -2280,28 +2313,6 @@ class NeroxBot(discord.Client):
                 logger.exception("Bewerbungen konnten nicht wiederhergestellt werden")
             else:
                 self._applications_restored = True
-
-        try:
-            panel_channel = await self.fetch_channel(PANEL_CHANNEL_ID)
-        except discord.HTTPException:
-            logger.exception(
-                "Ticket-Panel-Kanal konnte nicht geladen werden; "
-                "Slash-Befehle wurden nicht synchronisiert"
-            )
-            return
-        if not isinstance(panel_channel, discord.TextChannel):
-            logger.error("Konfigurierter Ticket-Panel-Kanal ist kein Textkanal")
-            return
-
-        if self._synced_guild_id != panel_channel.guild.id:
-            guild_ref = discord.Object(id=panel_channel.guild.id)
-            self.tree.copy_global_to(guild=guild_ref)
-            try:
-                await self.tree.sync(guild=guild_ref)
-            except discord.HTTPException:
-                logger.exception("Slash-Befehle konnten nicht synchronisiert werden")
-            else:
-                self._synced_guild_id = panel_channel.guild.id
 
 
 bot = NeroxBot()

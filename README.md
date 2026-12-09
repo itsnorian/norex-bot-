@@ -29,7 +29,9 @@ Beim Hosting (z. B. Railway, Render oder einer VM) muss `DISCORD_TOKEN` in den
 Umgebungsvariablen des Bot-Services gesetzt werden. Die lokale `.env` wird
 absichtlich nicht zu GitHub hochgeladen. Nach dem Setzen der Variable den
 Service neu starten oder neu deployen. Fehlt sie, meldet der Bot dies ausdrücklich
-im Startprotokoll.
+im Startprotokoll. Slash-Befehle werden nach der Anmeldung automatisch für die
+Discord-Server synchronisiert, auf denen der Bot ist; dafür muss er mit dem
+`applications.commands`-Scope eingeladen sein.
 
 Der Bot ersetzt beim Start das alte Ticket-Panel in Kanal `1575942894982922560`
 durch ein neues Panel. Bei Auswahl eines Bereichs wird sofort ein privater
