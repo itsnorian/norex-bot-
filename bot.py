@@ -1647,12 +1647,18 @@ class NeroxBot(discord.Client):
             channel.id,
         )
 
-    async def ensure_application_panel(self) -> discord.TextChannel:
-        channel = self.get_channel(APPLICATION_PANEL_CHANNEL_ID)
+    async def ensure_application_panel(
+        self, target_channel: discord.TextChannel | None = None
+    ) -> discord.TextChannel:
+        channel = target_channel
+        if channel is None:
+            channel = self.get_channel(APPLICATION_PANEL_CHANNEL_ID)
         if channel is None:
             channel = await self.fetch_channel(APPLICATION_PANEL_CHANNEL_ID)
         if not isinstance(channel, discord.TextChannel):
-            raise RuntimeError("Der Bewerbungs-Panel-Kanal ist kein Textkanal.")
+            raise RuntimeError(
+                "Der ausgewählte Bewerbungs-Panel-Kanal ist kein Textkanal."
+            )
         embed = discord.Embed(
             title="📝 Team-Bewerbung NeroxSMP",
             description=(
@@ -1664,18 +1670,30 @@ class NeroxBot(discord.Client):
             color=discord.Color.blurple(),
         )
         embed.set_footer(text="Nerox SMP | Ehrliche und vollständige Antworten erwünscht")
-        message_id = store.get_state("application_panel_message_id")
+        state_key = (
+            "application_panel_message_id"
+            if channel.id == APPLICATION_PANEL_CHANNEL_ID
+            else f"application_panel_message_id:{channel.id}"
+        )
+        message_id = store.get_state(state_key)
         message: discord.Message | None = None
         if message_id:
             try:
                 message = await channel.fetch_message(int(message_id))
             except discord.NotFound:
                 message = None
+            except discord.HTTPException:
+                logger.exception(
+                    "Gespeichertes Bewerbungs-Panel %s in Kanal %s konnte nicht "
+                    "geladen werden; ein neues Panel wird gesendet",
+                    message_id,
+                    channel.id,
+                )
         if message is None:
             message = await channel.send(
                 embed=embed, view=self.application_panel_view
             )
-            store.set_state("application_panel_message_id", str(message.id))
+            store.set_state(state_key, str(message.id))
         else:
             await message.edit(embed=embed, view=self.application_panel_view)
         self.add_view(self.application_panel_view, message_id=message.id)
@@ -2311,6 +2329,43 @@ async def ticket_panel(interaction: discord.Interaction) -> None:
         return
     await interaction.followup.send(
         f"Das Ticket-Panel ist aktuell in {channel.mention}.", ephemeral=True
+    )
+
+
+@bot.tree.command(
+    name="bewerbungs-panel",
+    description="Erstellt oder aktualisiert das Bewerbungs-Panel in diesem Kanal.",
+)
+async def application_panel(interaction: discord.Interaction) -> None:
+    if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+        await interaction.response.send_message(
+            "Nur das Nerox-SMP-Team darf das Bewerbungs-Panel verwalten.",
+            ephemeral=True,
+        )
+        return
+    if not isinstance(interaction.channel, discord.TextChannel):
+        await interaction.response.send_message(
+            "Nutze diesen Befehl in einem normalen Textkanal des Servers.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        channel = await bot.ensure_application_panel(interaction.channel)
+    except (discord.HTTPException, RuntimeError, sqlite3.Error):
+        logger.exception(
+            "Bewerbungs-Panel konnte in Kanal %s nicht eingerichtet werden",
+            interaction.channel.id,
+        )
+        await interaction.followup.send(
+            "Das Bewerbungs-Panel konnte in diesem Kanal nicht erstellt werden. "
+            "Prüfe, ob der Bot den Kanal sehen und Nachrichten mit Embeds senden darf.",
+            ephemeral=True,
+        )
+        return
+    await interaction.followup.send(
+        f"Das Bewerbungs-Panel ist jetzt in {channel.mention}.", ephemeral=True
     )
 
 

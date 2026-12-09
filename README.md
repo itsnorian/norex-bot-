@@ -49,6 +49,8 @@ private Bewerberdaten. Für dauerhafte Bewerbungsdaten auf Railway ein Volume
 mounten (z. B. `/data`) und `DATABASE_PATH=/data/tickets.sqlite3` als Variable
 setzen; ohne persistentes Volume kann die SQLite-Datei bei Deployments verloren
 gehen.
+Das Team kann mit `/bewerbungs-panel` das Bewerbungs-Panel auch direkt im
+aktuellen Textkanal erstellen oder dort aktualisieren.
 
 ## Funktionen
 
@@ -60,6 +62,8 @@ gehen.
 - Der Ersteller kann das Team erst nach einer Stunde und anschließend höchstens
   einmal pro Stunde rufen.
 - `/ticket-panel` aktualisiert das Panel; der Befehl ist auf die Team-Rolle beschränkt.
+- `/bewerbungs-panel` erstellt oder aktualisiert das Bewerbungs-Panel im
+  aktuellen Textkanal und ist auf die Team-Rolle beschränkt.
 - Das Bewerbungs-Panel startet ein DM-Gespräch mit 18 Fragen. Der Bewerber kann
   erst nach der Begrüßung und Bestätigung der Bereitschaft loslegen.
 - Die Antworten, die Zeit pro Frage und die Gesamtantwortzeit werden im
