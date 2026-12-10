@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -21,6 +21,7 @@ logger = logging.getLogger("nerox-verification")
 DISCORD_API = "https://discord.com/api/v10"
 STATE_COOKIE = "nerox_oauth_state"
 STATE_MAX_AGE = 600
+DEFAULT_PUBLIC_URL = "https://norex-bot-production.up.railway.app"
 
 
 class VerificationError(Exception):
@@ -32,9 +33,19 @@ class OAuthAuthorizationExpired(VerificationError):
 
 
 class DiscordVerification:
-    def __init__(self, bot: Any, database_path: Path) -> None:
+    def __init__(
+        self,
+        bot: Any,
+        database_path: Path,
+        *,
+        legacy_database_path: Path | None = None,
+    ) -> None:
         self.bot = bot
         self.database_path = database_path
+        self.legacy_database_path = legacy_database_path
+        self.public_url = os.getenv(
+            "VERIFICATION_PUBLIC_URL", DEFAULT_PUBLIC_URL
+        ).strip().rstrip("/")
         self.client_id = os.getenv("DISCORD_CLIENT_ID", "").strip()
         self.client_secret = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
         self.redirect_uri = os.getenv("DISCORD_OAUTH_REDIRECT_URI", "").strip()
@@ -90,6 +101,17 @@ class DiscordVerification:
                 "DISCORD_OAUTH_REDIRECT_URI muss eine HTTPS-URL sein."
             )
             return
+        public_url = urlsplit(self.public_url)
+        if (
+            public_url.scheme != "https"
+            or not public_url.hostname
+            or public_url.hostname.endswith(".railway.internal")
+        ):
+            self._configuration_error = (
+                "VERIFICATION_PUBLIC_URL muss eine öffentliche HTTPS-URL sein, "
+                "keine interne Railway-Adresse."
+            )
+            return
         self._configuration_error = None
 
     @contextmanager
@@ -118,6 +140,77 @@ class DiscordVerification:
                     PRIMARY KEY (guild_id, user_id)
                 )
                 """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS verification_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+        self._migrate_legacy_tokens()
+
+    def _migrate_legacy_tokens(self) -> None:
+        legacy_path = self.legacy_database_path
+        if (
+            legacy_path is None
+            or not legacy_path.exists()
+            or legacy_path.resolve() == self.database_path.resolve()
+        ):
+            return
+
+        legacy_connection = sqlite3.connect(legacy_path, timeout=10)
+        try:
+            has_legacy_table = legacy_connection.execute(
+                """
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'verified_oauth_users'
+                """
+            ).fetchone()
+            if has_legacy_table is None:
+                return
+            rows = legacy_connection.execute(
+                """
+                SELECT guild_id, user_id, encrypted_refresh_token, verified_at
+                FROM verified_oauth_users
+                """
+            ).fetchall()
+        finally:
+            legacy_connection.close()
+
+        if not rows:
+            return
+        with self._connect() as connection:
+            connection.executemany(
+                """
+                INSERT OR IGNORE INTO verified_oauth_users
+                    (guild_id, user_id, encrypted_refresh_token, verified_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                rows,
+            )
+        logger.info(
+            "OAuth-Verifizierungstokens aus %s in die separate Datenbank migriert",
+            legacy_path,
+        )
+
+    def get_panel_message_id(self) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT value FROM verification_state WHERE key = 'panel_message_id'"
+            ).fetchone()
+        return str(row["value"]) if row else None
+
+    def set_panel_message_id(self, message_id: int) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO verification_state (key, value)
+                VALUES ('panel_message_id', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(message_id),),
             )
 
     async def start(self) -> None:

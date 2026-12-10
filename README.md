@@ -36,16 +36,16 @@ Discord-Server synchronisiert, auf denen der Bot ist; dafür muss er mit dem
 ## Discord-OAuth2-Verifizierung und Railway-Website
 
 Der Bot startet den Webserver zusammen mit dem Discord-Bot und lauscht auf dem
-von Railway bereitgestellten `PORT`. Railway stellt dafür dieselbe Service-Domain
-bereit, die du für OAuth2 verwendest.
+von Railway bereitgestellten `PORT`. Die öffentliche Website ist standardmäßig
+`https://norex-bot-production.up.railway.app`. Die interne Railway-Adresse
+`*.railway.internal` ist von Discord und normalen Browsern nicht erreichbar.
 
-1. In Railway beim Bot-Service unter **Settings → Networking** eine öffentliche
-   Domain erzeugen. Danach ist die Website unter `https://DEINE-DOMAIN/`
-   erreichbar; `/healthz` zeigt den Website-Status.
+1. Öffne `https://norex-bot-production.up.railway.app/healthz`. Der Status sollte
+   `ok` und `oauth_configured: true` anzeigen.
 2. Im Discord Developer Portal unter **OAuth2 → General** die **Client ID** und
    das **Client Secret** ablesen. Unter **Redirects** exakt
-   `https://DEINE-DOMAIN/oauth/callback` eintragen. Diese URL muss exakt zur
-   Railway-Variablen passen.
+   `https://norex-bot-production.up.railway.app/oauth/callback` eintragen. Diese
+   URL muss exakt zur Railway-Variablen passen.
 3. Der Bot muss bereits im Nerox-SMP-Server sein und die Berechtigungen
    **Create Instant Invite** und **Manage Roles** haben. Die Verify-Rolle
    `1580212943415672832` muss in der Server-Rollenliste unterhalb der Bot-Rolle
@@ -58,12 +58,14 @@ bereit, die du für OAuth2 verwendest.
    | `DISCORD_TOKEN` | Bestehendes Bot-Token (geheim halten) |
    | `DISCORD_CLIENT_ID` | Client ID der Discord-App |
    | `DISCORD_CLIENT_SECRET` | Client Secret der Discord-App (geheim halten) |
-   | `DISCORD_OAUTH_REDIRECT_URI` | `https://DEINE-DOMAIN/oauth/callback` |
+   | `DISCORD_OAUTH_REDIRECT_URI` | `https://norex-bot-production.up.railway.app/oauth/callback` |
+   | `VERIFICATION_PUBLIC_URL` | `https://norex-bot-production.up.railway.app` |
    | `DISCORD_GUILD_ID` | Server-ID des Nerox-SMP-Servers |
    | `VERIFIED_ROLE_ID` | `1580212943415672832` |
    | `DISCORD_OAUTH_STATE_SECRET` | Zufälliger geheimer Wert, mindestens 32 Zeichen |
    | `DISCORD_OAUTH_ENCRYPTION_KEY` | Fernet-Schlüssel zum Verschlüsseln von OAuth-Refresh-Tokens |
    | `DATABASE_PATH` | `/data/tickets.sqlite3` wenn das Railway-Volume unter `/data` gemountet ist |
+   | `VERIFICATION_DATABASE_PATH` | `/data/verification.sqlite3` für die separate Verify-Datenbank |
 
    Erzeuge die beiden geheimen Werte lokal (nicht in GitHub committen):
 
@@ -73,14 +75,23 @@ bereit, die du für OAuth2 verwendest.
    ```
 
    Lege in Railway außerdem ein **Volume** an und mounte es unter `/data`, damit
-   Bewerbungen und verschlüsselte OAuth-Zustimmungen Deployments überleben. Ändere
-   `DISCORD_OAUTH_ENCRYPTION_KEY` danach nicht, sonst kann der Bot vorhandene
-   Refresh-Tokens nicht mehr entschlüsseln.
+   Tickets, Bewerbungen und verschlüsselte OAuth-Zustimmungen Deployments überleben.
+   Die Verify-Datenbank ist separat und wird nach erfolgreicher Zustimmung
+   automatisch aktualisiert. Beim ersten Start werden vorhandene OAuth-Tokens aus
+   der alten Ticket-Datenbank übernommen. Ändere `DISCORD_OAUTH_ENCRYPTION_KEY`
+   danach nicht, sonst kann der Bot gespeicherte Refresh-Tokens nicht entschlüsseln.
 5. Redeployen und Railway-Logs auf `Verifizierungs-Website hört auf 0.0.0.0`
-   prüfen. Auf der Website melden sich Nutzer bei Discord an und stimmen den
+   sowie `Verify-Panel in Kanal 1580258325134573599` prüfen. Der Bot erstellt
+   oder aktualisiert das Verifizierungs-Panel in diesem Kanal bei jedem Start.
+   Auf der Website melden sich Nutzer bei Discord an und stimmen den
    OAuth-Berechtigungen `identify` und `guilds.join` zu. Erst nach dieser
    ausdrücklichen Zustimmung fügt Discord sie dem Server hinzu; danach vergibt
    der Bot die Verify-Rolle.
+
+Verwende den Button im Verify-Panel beziehungsweise die Website-Adresse oben.
+Ein selbst gespeicherter, statischer Discord-OAuth-Link ohne `state`-Wert wird
+aus Sicherheitsgründen vom Callback abgelehnt; die Website erzeugt diesen Wert
+pro Anmeldeversuch automatisch.
 
 `/pull user_id:...` kann ausschließlich der Discord-Nutzer mit der ID
 `1276893794188656661` ausführen. Die Zielperson muss sich zuvor auf der Website
@@ -128,7 +139,8 @@ aktuellen Textkanal erstellen oder dort aktualisieren.
 - Die Discord-OAuth2-Website fügt Nutzer nach ihrer Zustimmung zum Server hinzu
   und vergibt die Verify-Rolle. `/pull user_id:...` kann ausschließlich die
   konfigurierte Besitzer-ID zum erneuten Hinzufügen bereits verifizierter
-  Nutzer verwenden.
+  Nutzer verwenden. Das aktualisierte Verify-Panel wird automatisch in Kanal
+  `1580258325134573599` veröffentlicht und verweist auf die öffentliche Website.
 - Das Bewerbungs-Panel startet ein DM-Gespräch mit 18 Fragen. Der Bewerber kann
   erst nach der Begrüßung und Bestätigung der Bereitschaft loslegen.
 - Die Antworten, die Zeit pro Frage und die Gesamtantwortzeit werden im

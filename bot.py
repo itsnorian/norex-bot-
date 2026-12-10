@@ -24,6 +24,7 @@ DATABASE_PATH = Path(
 )
 APPLICATION_PANEL_CHANNEL_ID = 1575943639799046144
 APPLICATIONS_CHANNEL_ID = 1580291011723395212
+VERIFICATION_PANEL_CHANNEL_ID = 1580258325134573599
 STAFF_CALL_INTERVAL = 60 * 60
 INTERACTION_ROUTER_DELAY = 0.25
 APPLICATION_INACTIVITY_TIMEOUT = 5 * 60
@@ -1504,6 +1505,18 @@ class InterviewTicketView(discord.ui.View):
         return modal
 
 
+class VerificationPanelView(discord.ui.View):
+    def __init__(self, website_url: str) -> None:
+        super().__init__(timeout=None)
+        self.add_item(
+            discord.ui.Button(
+                label="🌐 Website öffnen",
+                style=discord.ButtonStyle.link,
+                url=f"{website_url}/",
+            )
+        )
+
+
 class NeroxBot(discord.Client):
     def __init__(self) -> None:
         intents = discord.Intents.default()
@@ -1520,9 +1533,20 @@ class NeroxBot(discord.Client):
         self._synced_guild_ids: set[int] = set()
         self._ticket_panel_ready = False
         self._application_panel_ready = False
+        self._verification_panel_ready = False
         self._applications_restored = False
         self._application_timeout_tasks: dict[int, asyncio.Task[None]] = {}
-        self.verification = DiscordVerification(self, DATABASE_PATH)
+        verification_database_path = Path(
+            os.getenv(
+                "VERIFICATION_DATABASE_PATH",
+                str(DATABASE_PATH.with_name("verification.sqlite3")),
+            )
+        )
+        self.verification = DiscordVerification(
+            self,
+            verification_database_path,
+            legacy_database_path=DATABASE_PATH,
+        )
 
     async def setup_hook(self) -> None:
         store.initialize()
@@ -2430,6 +2454,57 @@ class NeroxBot(discord.Client):
             raise
         return channel
 
+    async def ensure_verification_panel(self) -> discord.TextChannel:
+        channel = self.get_channel(VERIFICATION_PANEL_CHANNEL_ID)
+        if channel is None:
+            channel = await self.fetch_channel(VERIFICATION_PANEL_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel):
+            raise RuntimeError("Der konfigurierte Verify-Kanal ist kein Textkanal.")
+
+        website_url = self.verification.public_url
+        panel_embed = discord.Embed(
+            title="✅ Nerox SMP – Verifizierung",
+            description=(
+                "Verifiziere dein Discord-Konto über unsere sichere Website, "
+                "um dem Nerox-SMP-Server beizutreten und deine Verify-Rolle zu erhalten.\n\n"
+                "🔒 Die Anmeldung und Zustimmung laufen direkt über Discord. "
+                "Wir fragen niemals nach deinem Passwort."
+            ),
+            color=discord.Color.green(),
+            url=website_url,
+        )
+        panel_embed.add_field(
+            name="So geht's",
+            value=(
+                "1. Öffne die Website über den Button.\n"
+                "2. Melde dich bei Discord an und stimme den angezeigten "
+                "Berechtigungen zu.\n"
+                "3. Kehre danach zum Server zurück."
+            ),
+            inline=False,
+        )
+        panel_embed.set_footer(text="Nerox SMP | Sichere Discord-OAuth2-Verifizierung")
+        view = VerificationPanelView(website_url)
+
+        message: discord.Message | None = None
+        message_id = self.verification.get_panel_message_id()
+        if message_id:
+            try:
+                message = await channel.fetch_message(int(message_id))
+            except discord.NotFound:
+                message = None
+        if message is None:
+            message = await channel.send(embed=panel_embed, view=view)
+        else:
+            await message.edit(embed=panel_embed, view=view)
+        self.verification.set_panel_message_id(message.id)
+        logger.info(
+            "Verify-Panel in Kanal %s mit Website-Link %s bereit",
+            channel.id,
+            website_url,
+        )
+        return channel
+
     async def ensure_panel(self, *, recreate: bool = False) -> discord.TextChannel:
         channel = self.get_channel(PANEL_CHANNEL_ID)
         if channel is None:
@@ -2576,6 +2651,16 @@ class NeroxBot(discord.Client):
                 )
             else:
                 self._application_panel_ready = True
+        if not self._verification_panel_ready:
+            try:
+                await self.ensure_verification_panel()
+            except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+                logger.exception(
+                    "Verify-Panel konnte nicht eingerichtet werden. Prüfe, ob der "
+                    "Bot den Verify-Kanal sehen und dort Nachrichten senden kann."
+                )
+            else:
+                self._verification_panel_ready = True
         if not self._applications_restored:
             try:
                 await self.restore_applications()
