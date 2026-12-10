@@ -36,6 +36,16 @@ der Bot mit dem `applications.commands`-Scope eingeladen sein.
 und verwendet `/healthz` als Healthcheck. Der Healthcheck wird erst erfolgreich,
 wenn der Discord-Gateway verbunden ist.
 
+## Slash-Befehle
+
+- `/panels-aktualisieren` - aktualisiert Ticket-, Bewerbungs- und Verify-Panel.
+- `/ticket-panel` - aktualisiert das Ticket-Panel.
+- `/bewerbungs-panel` - aktualisiert das Bewerbungs-Panel im Bewerbungs-Kanal.
+- `/verify-panel` - aktualisiert das Verify-Panel im Verify-Kanal.
+- `/bewerbungen-senden` - stellt gespeicherte Bewerbungen erneut zu.
+- `/clear` - löscht bis zu 1000 aktuelle Nachrichten.
+- `/pull` - holt ein verifiziertes Mitglied zurück (nur für die Besitzer-ID).
+
 ## Discord-OAuth2-Verifizierung und Railway-Website
 
 Der Bot startet den Webserver zusammen mit dem Discord-Bot und lauscht auf dem

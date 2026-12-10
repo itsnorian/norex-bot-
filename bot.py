@@ -1992,6 +1992,25 @@ class NeroxBot(discord.Client):
         else:
             await message.edit(embed=embed, view=self.application_panel_view)
         self.add_view(self.application_panel_view, message_id=message.id)
+        if self.user:
+            try:
+                async for old_message in channel.history(limit=100):
+                    if (
+                        old_message.id != message.id
+                        and old_message.author.id == self.user.id
+                        and any(
+                            old_embed.title == "📝 Team-Bewerbung NeroxSMP"
+                            for old_embed in old_message.embeds
+                        )
+                    ):
+                        await old_message.delete(
+                            reason="Veraltetes Bewerbungs-Panel beim Bot-Update entfernt"
+                        )
+            except discord.HTTPException:
+                logger.exception(
+                    "Alte Bewerbungs-Panels in Kanal %s konnten nicht bereinigt werden",
+                    channel.id,
+                )
         return channel
 
     async def restore_applications(self) -> None:
@@ -2505,6 +2524,25 @@ class NeroxBot(discord.Client):
         else:
             await message.edit(embed=panel_embed, view=view)
         self.verification.set_panel_message_id(message.id)
+        if self.user:
+            try:
+                async for old_message in channel.history(limit=100):
+                    if (
+                        old_message.id != message.id
+                        and old_message.author.id == self.user.id
+                        and any(
+                            old_embed.title == "✅ Nerox SMP – Verifizierung"
+                            for old_embed in old_message.embeds
+                        )
+                    ):
+                        await old_message.delete(
+                            reason="Veraltetes Verify-Panel beim Bot-Update entfernt"
+                        )
+            except discord.HTTPException:
+                logger.exception(
+                    "Alte Verify-Panels in Kanal %s konnten nicht bereinigt werden",
+                    channel.id,
+                )
         logger.info(
             "Verify-Panel in Kanal %s mit Website-Link %s bereit",
             channel.id,
@@ -2620,7 +2658,6 @@ class NeroxBot(discord.Client):
             if guild.id in self._synced_guild_ids:
                 continue
             guild_ref = discord.Object(id=guild.id)
-            self.tree.copy_global_to(guild=guild_ref)
             try:
                 synced_commands = await self.tree.sync(guild=guild_ref)
             except (discord.HTTPException, app_commands.CommandSyncFailure):
@@ -2749,7 +2786,7 @@ async def ticket_panel(interaction: discord.Interaction) -> None:
 
 @bot.tree.command(
     name="bewerbungs-panel",
-    description="Erstellt oder aktualisiert das Bewerbungs-Panel in diesem Kanal.",
+    description="Erstellt oder aktualisiert das Bewerbungs-Panel im Bewerbungs-Kanal.",
 )
 async def application_panel(interaction: discord.Interaction) -> None:
     if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
@@ -2758,29 +2795,62 @@ async def application_panel(interaction: discord.Interaction) -> None:
             ephemeral=True,
         )
         return
-    if not isinstance(interaction.channel, discord.TextChannel):
-        await interaction.response.send_message(
-            "Nutze diesen Befehl in einem normalen Textkanal des Servers.",
-            ephemeral=True,
-        )
-        return
 
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
-        channel = await bot.ensure_application_panel(interaction.channel)
+        channel = await bot.ensure_application_panel()
     except (discord.HTTPException, RuntimeError, sqlite3.Error):
         logger.exception(
             "Bewerbungs-Panel konnte in Kanal %s nicht eingerichtet werden",
-            interaction.channel.id,
+            APPLICATION_PANEL_CHANNEL_ID,
         )
         await interaction.followup.send(
-            "Das Bewerbungs-Panel konnte in diesem Kanal nicht erstellt werden. "
+            "Das Bewerbungs-Panel konnte nicht erstellt werden. "
             "Prüfe, ob der Bot den Kanal sehen und Nachrichten mit Embeds senden darf.",
             ephemeral=True,
         )
         return
     await interaction.followup.send(
         f"Das Bewerbungs-Panel ist jetzt in {channel.mention}.", ephemeral=True
+    )
+
+
+@bot.tree.command(
+    name="verify-panel",
+    description="Erstellt oder aktualisiert das Verify-Panel im Verify-Kanal.",
+)
+@app_commands.default_permissions(administrator=True)
+async def verify_panel(interaction: discord.Interaction) -> None:
+    if (
+        interaction.guild is None
+        or not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        await interaction.response.send_message(
+            "Diesen Befehl dürfen nur Server-Administratoren verwenden.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        channel = await bot.ensure_verification_panel()
+    except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+        logger.exception(
+            "Verify-Panel konnte in Kanal %s nicht eingerichtet werden",
+            VERIFICATION_PANEL_CHANNEL_ID,
+        )
+        await interaction.followup.send(
+            "Das Verify-Panel konnte nicht erstellt werden. "
+            "Prüfe Kanal-ID und Bot-Rechte.",
+            ephemeral=True,
+        )
+        return
+
+    bot._verification_panel_ready = True
+    await interaction.followup.send(
+        f"Das Verify-Panel ist jetzt in {channel.mention}.",
+        ephemeral=True,
     )
 
 

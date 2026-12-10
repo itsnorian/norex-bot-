@@ -33,6 +33,9 @@ class OAuthAuthorizationExpired(VerificationError):
 
 
 class DiscordVerification:
+    DEFAULT_GUILD_ID = 0
+    DEFAULT_ROLE_ID = 1580212943415672832
+
     def __init__(
         self,
         bot: Any,
@@ -51,6 +54,8 @@ class DiscordVerification:
         self.redirect_uri = os.getenv("DISCORD_OAUTH_REDIRECT_URI", "").strip()
         self.guild_id = self._read_snowflake("DISCORD_GUILD_ID")
         self.role_id = self._read_snowflake("VERIFIED_ROLE_ID")
+        if self.role_id is None:
+            self.role_id = self.DEFAULT_ROLE_ID
         self.state_secret = os.getenv("DISCORD_OAUTH_STATE_SECRET", "")
         self.encryption_key = os.getenv("DISCORD_OAUTH_ENCRYPTION_KEY", "")
         try:
@@ -70,6 +75,15 @@ class DiscordVerification:
         return snowflake if snowflake > 0 else None
 
     def _validate_configuration(self) -> None:
+        if self.guild_id is None:
+            guild_ids = [
+                guild.id
+                for guild in getattr(self.bot, "guilds", ())
+                if getattr(guild, "id", None)
+            ]
+            if guild_ids:
+                self.guild_id = guild_ids[0]
+
         missing = [
             name
             for name, value in (
@@ -215,6 +229,18 @@ class DiscordVerification:
 
     async def start(self) -> None:
         self.initialize()
+        if self.guild_id is None:
+            guild_ids = [
+                guild.id
+                for guild in getattr(self.bot, "guilds", ())
+                if getattr(guild, "id", None)
+            ]
+            if guild_ids:
+                self.guild_id = guild_ids[0]
+                logger.info(
+                    "Verify-Server-ID aus der aktiven Discord-Verbindung übernommen: %s",
+                    self.guild_id,
+                )
         self._validate_configuration()
         if self._configuration_error:
             logger.error("%s", self._configuration_error)
