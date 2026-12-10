@@ -29,9 +29,10 @@ Beim Hosting (z. B. Railway, Render oder einer VM) muss `DISCORD_TOKEN` in den
 Umgebungsvariablen des Bot-Services gesetzt werden. Die lokale `.env` wird
 absichtlich nicht zu GitHub hochgeladen. Nach dem Setzen der Variable den
 Service neu starten oder neu deployen. Fehlt sie, meldet der Bot dies ausdrücklich
-im Startprotokoll. Slash-Befehle werden nach der Anmeldung automatisch für die
-Discord-Server synchronisiert, auf denen der Bot ist; dafür muss er mit dem
-`applications.commands`-Scope eingeladen sein.
+im Startprotokoll. Slash-Befehle werden beim Start mit Discord synchronisiert.
+Der Bot wiederholt fehlgeschlagene Synchronisierungen und Panel-Erstellungen alle
+30 Sekunden und schreibt den jeweiligen Fehler in die Railway-Logs. Dafür muss
+der Bot mit dem `applications.commands`-Scope eingeladen sein.
 
 ## Discord-OAuth2-Verifizierung und Railway-Website
 
@@ -74,8 +75,16 @@ von Railway bereitgestellten `PORT`. Die öffentliche Website ist standardmäßi
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
 
-   Lege in Railway außerdem ein **Volume** an und mounte es unter `/data`, damit
-   Tickets, Bewerbungen und verschlüsselte OAuth-Zustimmungen Deployments überleben.
+   `/data` ist kein Befehl und keine Railway-Variable, sondern nur ein Beispielpfad
+   im Container. Damit SQLite-Daten Deployments überleben, gehe in Railway auf
+   **New → Volume**, verbinde das Volume mit dem Bot-Service und trage in den
+   Volume-Einstellungen als **Mount Path** `/data` ein. Setze dann beide
+   Datenbankpfade wie oben gezeigt. Ohne Volume darfst du diese Pfade ebenfalls
+   verwenden, aber Railway garantiert dann nicht, dass die Dateien einen neuen
+   Container oder ein neues Deployment überstehen.
+
+   Mit dem Volume unter `/data` bleiben Tickets, Bewerbungen und verschlüsselte
+   OAuth-Zustimmungen bei Deployments erhalten.
    Die Verify-Datenbank ist separat und wird nach erfolgreicher Zustimmung
    automatisch aktualisiert. Beim ersten Start werden vorhandene OAuth-Tokens aus
    der alten Ticket-Datenbank übernommen. Ändere `DISCORD_OAUTH_ENCRYPTION_KEY`
@@ -134,6 +143,8 @@ aktuellen Textkanal erstellen oder dort aktualisieren.
 - `/ticket-panel` aktualisiert das Panel; der Befehl ist auf die Team-Rolle beschränkt.
 - `/bewerbungs-panel` erstellt oder aktualisiert das Bewerbungs-Panel im
   aktuellen Textkanal und ist auf die Team-Rolle beschränkt.
+- `/panels-aktualisieren` erstellt oder aktualisiert alle drei Panels; nur
+  Administratoren können den Befehl verwenden.
 - `/bewerbungen-senden` stellt gespeicherte, noch nicht zugestellte Bewerbungen
   erneut zu. Der Befehl ist auf die Team-Rolle beschränkt.
 - Die Discord-OAuth2-Website fügt Nutzer nach ihrer Zustimmung zum Server hinzu

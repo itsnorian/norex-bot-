@@ -1536,6 +1536,7 @@ class NeroxBot(discord.Client):
         self._verification_panel_ready = False
         self._applications_restored = False
         self._application_timeout_tasks: dict[int, asyncio.Task[None]] = {}
+        self._discord_setup_task: asyncio.Task[None] | None = None
         verification_database_path = Path(
             os.getenv(
                 "VERIFICATION_DATABASE_PATH",
@@ -1560,6 +1561,13 @@ class NeroxBot(discord.Client):
         await self.verification.start()
 
     async def close(self) -> None:
+        if self._discord_setup_task is not None:
+            self._discord_setup_task.cancel()
+            try:
+                await self._discord_setup_task
+            except asyncio.CancelledError:
+                pass
+            self._discord_setup_task = None
         try:
             await self.verification.close()
         finally:
@@ -2596,78 +2604,120 @@ class NeroxBot(discord.Client):
         )
         return channel
 
-    async def on_ready(self) -> None:
-        logger.info("Angemeldet als %s (ID %s)", self.user, self.user.id if self.user else "unbekannt")
+    async def _sync_commands_for_guilds(self) -> bool:
         commands = self.tree.get_commands()
         if not commands:
             logger.error("Keine Slash-Befehle registriert; Discord-Sync übersprungen")
-        elif not self.guilds:
+            return False
+        if not self.guilds:
             logger.error(
                 "Der Bot ist mit keinem Discord-Server verbunden; "
                 "Slash-Befehle konnten nicht synchronisiert werden"
             )
-        else:
-            for guild in self.guilds:
-                if guild.id in self._synced_guild_ids:
-                    continue
-                guild_ref = discord.Object(id=guild.id)
-                self.tree.copy_global_to(guild=guild_ref)
-                try:
-                    synced_commands = await self.tree.sync(guild=guild_ref)
-                except discord.HTTPException:
-                    logger.exception(
-                        "Slash-Befehle für Server %s (%s) konnten nicht "
-                        "synchronisiert werden. Prüfe den applications.commands "
-                        "Invite-Scope und die Discord-Berechtigungen.",
-                        guild.name,
-                        guild.id,
-                    )
-                else:
-                    self._synced_guild_ids.add(guild.id)
-                    logger.info(
-                        "Slash-Befehle für Server %s (%s) synchronisiert: %s",
-                        guild.name,
-                        guild.id,
-                        ", ".join(command.name for command in synced_commands),
-                    )
+            return False
 
-        if not self._ticket_panel_ready:
+        all_synced = True
+        for guild in self.guilds:
+            if guild.id in self._synced_guild_ids:
+                continue
+            guild_ref = discord.Object(id=guild.id)
+            self.tree.copy_global_to(guild=guild_ref)
             try:
-                await self.ensure_panel(recreate=True)
-            except (discord.HTTPException, RuntimeError, sqlite3.Error):
+                synced_commands = await self.tree.sync(guild=guild_ref)
+            except (discord.HTTPException, app_commands.CommandSyncFailure):
                 logger.exception(
-                    "Ticket-Panel konnte nicht eingerichtet werden. Prüfe, ob der "
-                    "Bot den Panel-Kanal sehen und dort Nachrichten senden kann."
+                    "Slash-Befehle für Server %s (%s) konnten nicht synchronisiert "
+                    "werden. Prüfe den applications.commands Invite-Scope und "
+                    "die Discord-Berechtigungen.",
+                    guild.name,
+                    guild.id,
                 )
+                all_synced = False
             else:
-                self._ticket_panel_ready = True
-        if not self._application_panel_ready:
-            try:
-                await self.ensure_application_panel()
-            except (discord.HTTPException, RuntimeError, sqlite3.Error):
-                logger.exception(
-                    "Bewerbungs-Panel konnte nicht eingerichtet werden. Prüfe, ob "
-                    "der Bot den Panel-Kanal sehen und dort Nachrichten senden kann."
+                self._synced_guild_ids.add(guild.id)
+                logger.info(
+                    "Slash-Befehle für Server %s (%s) synchronisiert (%s): %s",
+                    guild.name,
+                    guild.id,
+                    len(synced_commands),
+                    ", ".join(command.name for command in synced_commands),
                 )
-            else:
-                self._application_panel_ready = True
-        if not self._verification_panel_ready:
-            try:
-                await self.ensure_verification_panel()
-            except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
-                logger.exception(
-                    "Verify-Panel konnte nicht eingerichtet werden. Prüfe, ob der "
-                    "Bot den Verify-Kanal sehen und dort Nachrichten senden kann."
+        return all_synced
+
+    async def _initialize_discord_features(self) -> None:
+        while not self.is_closed():
+            pending = not await self._sync_commands_for_guilds()
+
+            if not self._ticket_panel_ready:
+                try:
+                    await self.ensure_panel(recreate=True)
+                except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+                    logger.exception(
+                        "Ticket-Panel in Kanal %s fehlgeschlagen. Prüfe, ob Kanal-ID "
+                        "und Server stimmen und der Bot 'Kanal ansehen', "
+                        "'Nachrichten senden' sowie 'Links einbetten' hat.",
+                        PANEL_CHANNEL_ID,
+                    )
+                    pending = True
+                else:
+                    self._ticket_panel_ready = True
+            if not self._application_panel_ready:
+                try:
+                    await self.ensure_application_panel()
+                except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+                    logger.exception(
+                        "Bewerbungs-Panel in Kanal %s fehlgeschlagen. Prüfe Kanal-ID, "
+                        "Server und Bot-Rechte.",
+                        APPLICATION_PANEL_CHANNEL_ID,
+                    )
+                    pending = True
+                else:
+                    self._application_panel_ready = True
+            if not self._verification_panel_ready:
+                try:
+                    await self.ensure_verification_panel()
+                except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+                    logger.exception(
+                        "Verify-Panel in Kanal %s fehlgeschlagen. Prüfe Kanal-ID, "
+                        "Server und Bot-Rechte.",
+                        VERIFICATION_PANEL_CHANNEL_ID,
+                    )
+                    pending = True
+                else:
+                    self._verification_panel_ready = True
+            if not self._applications_restored:
+                try:
+                    await self.restore_applications()
+                except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+                    logger.exception("Bewerbungen konnten nicht wiederhergestellt werden")
+                    pending = True
+                else:
+                    self._applications_restored = True
+
+            if not pending:
+                logger.info(
+                    "Discord-Setup vollständig: %s Server, Ticket-, Bewerbungs- "
+                    "und Verify-Panel bereit.",
+                    len(self.guilds),
                 )
-            else:
-                self._verification_panel_ready = True
-        if not self._applications_restored:
-            try:
-                await self.restore_applications()
-            except (discord.HTTPException, RuntimeError, sqlite3.Error):
-                logger.exception("Bewerbungen konnten nicht wiederhergestellt werden")
-            else:
-                self._applications_restored = True
+                return
+
+            logger.warning(
+                "Discord-Setup unvollständig; erneuter Versuch in 30 Sekunden."
+            )
+            await asyncio.sleep(30)
+
+    async def on_ready(self) -> None:
+        logger.info(
+            "Angemeldet als %s (ID %s)",
+            self.user,
+            self.user.id if self.user else "unbekannt",
+        )
+        if self._discord_setup_task is None or self._discord_setup_task.done():
+            self._discord_setup_task = asyncio.create_task(
+                self._initialize_discord_features(),
+                name="nerox-discord-setup",
+            )
 
 
 bot = NeroxBot()
@@ -2789,6 +2839,53 @@ async def retry_applications(interaction: discord.Interaction) -> None:
 
 
 @bot.tree.command(
+    name="panels-aktualisieren",
+    description="Erstellt oder aktualisiert Ticket-, Bewerbungs- und Verify-Panel.",
+)
+@app_commands.default_permissions(administrator=True)
+async def refresh_panels(interaction: discord.Interaction) -> None:
+    if (
+        interaction.guild is None
+        or not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        await interaction.response.send_message(
+            "Diesen Befehl dürfen nur Server-Administratoren verwenden.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    tasks = (
+        ("Ticket", PANEL_CHANNEL_ID, bot.ensure_panel),
+        ("Bewerbung", APPLICATION_PANEL_CHANNEL_ID, bot.ensure_application_panel),
+        ("Verify", VERIFICATION_PANEL_CHANNEL_ID, bot.ensure_verification_panel),
+    )
+    results: list[str] = []
+    for label, channel_id, setup_panel in tasks:
+        try:
+            channel = await setup_panel()
+        except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError) as error:
+            logger.exception(
+                "%s-Panel konnte durch /panels-aktualisieren nicht aktualisiert "
+                "werden (Kanal %s)",
+                label,
+                channel_id,
+            )
+            results.append(f"❌ {label} (Kanal `{channel_id}`): {error}")
+        else:
+            results.append(f"✅ {label}: {channel.mention}")
+            if label == "Ticket":
+                bot._ticket_panel_ready = True
+            elif label == "Bewerbung":
+                bot._application_panel_ready = True
+            else:
+                bot._verification_panel_ready = True
+
+    await interaction.followup.send("\n".join(results), ephemeral=True)
+
+
+@bot.tree.command(
     name="clear",
     description="Löscht bis zu 1000 Nachrichten der letzten 14 Tage aus diesem Kanal.",
 )
@@ -2841,7 +2938,10 @@ async def clear_messages(
         )
         return
     except discord.HTTPException:
-        logger.exception("Fehler beim Löschen von Nachrichten in Kanal %s", interaction.channel.id)
+        logger.exception(
+            "Fehler beim Löschen von Nachrichten in Kanal %s",
+            interaction.channel.id,
+        )
         await interaction.followup.send(
             "Discord hat das Löschen abgelehnt. Bitte prüfe die Bot-Rechte "
             "und versuche es später erneut.",
