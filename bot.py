@@ -1520,7 +1520,6 @@ class VerificationPanelView(discord.ui.View):
 class NeroxBot(discord.Client):
     def __init__(self) -> None:
         intents = discord.Intents.default()
-        intents.message_content = True
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
         self.panel_view = TicketPanel(self)

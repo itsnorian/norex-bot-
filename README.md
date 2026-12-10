@@ -9,11 +9,10 @@ funktionieren.
 1. Installiere Python 3.10 oder neuer.
 2. Erstelle im Discord Developer Portal einen Bot und aktiviere ihn mit den
    Berechtigungen **Manage Channels**, **View Channels**, **Send Messages**,
-   **Read Message History**, **Manage Messages**, **Embed Links** und **Mention
-   @everyone, @here, and All Roles**. Aktiviere zusätzlich den privilegierten
-   **Message Content Intent** unter **Discord Developer Portal → Bot → Privileged
-   Gateway Intents**; dieser wird für Bewerbungsantworten per DM benötigt.
-   Aktiviere den `bot`- und `applications.commands`-Scope beim Einladen.
+   **Read Message History**, **Manage Messages** und **Embed Links**. Ein
+   privilegierter **Message Content Intent** muss nicht aktiviert werden:
+   Bewerbungsantworten werden ausschließlich per DM verarbeitet. Aktiviere beim
+   Einladen die Scopes `bot` und `applications.commands`.
 3. Benenne den Bot im Developer Portal `nerox | bot` und lade ihn auf den Nerox-SMP-Server ein.
 4. Erstelle eine `.env`-Datei neben `bot.py` und trage dort
    `DISCORD_TOKEN=DEIN_NEUER_TOKEN` ein. Die vorhandene Token-Datei wird nicht
