@@ -329,11 +329,15 @@ class DiscordVerification:
         )
 
     async def health(self, request: web.Request) -> web.Response:
+        discord_connected = bool(self.bot and self.bot.is_ready())
+        payload = {
+            "status": "ok" if discord_connected else "starting",
+            "discord_connected": discord_connected,
+            "oauth_configured": self._configuration_error is None,
+        }
         return web.json_response(
-            {
-                "status": "ok",
-                "oauth_configured": self._configuration_error is None,
-            }
+            payload,
+            status=200 if discord_connected else 503,
         )
 
     def _state_signature(self, state: str) -> str:

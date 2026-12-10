@@ -33,6 +33,9 @@ im Startprotokoll. Slash-Befehle werden beim Start mit Discord synchronisiert.
 Der Bot wiederholt fehlgeschlagene Synchronisierungen und Panel-Erstellungen alle
 30 Sekunden und schreibt den jeweiligen Fehler in die Railway-Logs. Dafür muss
 der Bot mit dem `applications.commands`-Scope eingeladen sein.
+`railway.json` legt den Startbefehl auf `python bot.py` fest, aktiviert Neustarts
+und verwendet `/healthz` als Healthcheck. Der Healthcheck wird erst erfolgreich,
+wenn der Discord-Gateway verbunden ist.
 
 ## Discord-OAuth2-Verifizierung und Railway-Website
 
@@ -42,7 +45,9 @@ von Railway bereitgestellten `PORT`. Die öffentliche Website ist standardmäßi
 `*.railway.internal` ist von Discord und normalen Browsern nicht erreichbar.
 
 1. Öffne `https://norex-bot-production.up.railway.app/healthz`. Der Status sollte
-   `ok` und `oauth_configured: true` anzeigen.
+   `ok`, `discord_connected: true` und `oauth_configured: true` anzeigen. Ein
+   Railway-Fehler `Application not found` bedeutet, dass die Domain in Railway
+   nicht mit dem Bot-Service bzw. einem aktiven Deployment verbunden ist.
 2. Im Discord Developer Portal unter **OAuth2 → General** die **Client ID** und
    das **Client Secret** ablesen. Unter **Redirects** exakt
    `https://norex-bot-production.up.railway.app/oauth/callback` eintragen. Diese
