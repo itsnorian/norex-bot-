@@ -2641,7 +2641,7 @@ class NeroxBot(discord.Client):
         )
         return channel
 
-    async def _sync_commands_for_guilds(self) -> bool:
+    async def _sync_commands_for_guilds(self, *, force: bool = False) -> bool:
         commands = self.tree.get_commands()
         if not commands:
             logger.error("Keine Slash-Befehle registriert; Discord-Sync übersprungen")
@@ -2655,7 +2655,7 @@ class NeroxBot(discord.Client):
 
         all_synced = True
         for guild in self.guilds:
-            if guild.id in self._synced_guild_ids:
+            if not force and guild.id in self._synced_guild_ids:
                 continue
             guild_ref = discord.Object(id=guild.id)
             try:
@@ -2682,7 +2682,7 @@ class NeroxBot(discord.Client):
 
     async def _initialize_discord_features(self) -> None:
         while not self.is_closed():
-            pending = not await self._sync_commands_for_guilds()
+            pending = not await self._sync_commands_for_guilds(force=True)
 
             if not self._ticket_panel_ready:
                 try:
@@ -2749,6 +2749,7 @@ class NeroxBot(discord.Client):
             self.user,
             self.user.id if self.user else "unbekannt",
         )
+        self._synced_guild_ids.clear()
         if self._discord_setup_task is None or self._discord_setup_task.done():
             self._discord_setup_task = asyncio.create_task(
                 self._initialize_discord_features(),
