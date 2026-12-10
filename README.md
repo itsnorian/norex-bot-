@@ -33,6 +33,63 @@ im Startprotokoll. Slash-Befehle werden nach der Anmeldung automatisch für die
 Discord-Server synchronisiert, auf denen der Bot ist; dafür muss er mit dem
 `applications.commands`-Scope eingeladen sein.
 
+## Discord-OAuth2-Verifizierung und Railway-Website
+
+Der Bot startet den Webserver zusammen mit dem Discord-Bot und lauscht auf dem
+von Railway bereitgestellten `PORT`. Railway stellt dafür dieselbe Service-Domain
+bereit, die du für OAuth2 verwendest.
+
+1. In Railway beim Bot-Service unter **Settings → Networking** eine öffentliche
+   Domain erzeugen. Danach ist die Website unter `https://DEINE-DOMAIN/`
+   erreichbar; `/healthz` zeigt den Website-Status.
+2. Im Discord Developer Portal unter **OAuth2 → General** die **Client ID** und
+   das **Client Secret** ablesen. Unter **Redirects** exakt
+   `https://DEINE-DOMAIN/oauth/callback` eintragen. Diese URL muss exakt zur
+   Railway-Variablen passen.
+3. Der Bot muss bereits im Nerox-SMP-Server sein und die Berechtigungen
+   **Create Instant Invite** und **Manage Roles** haben. Die Verify-Rolle
+   `1580212943415672832` muss in der Server-Rollenliste unterhalb der Bot-Rolle
+   liegen. Für diesen OAuth-Ablauf muss kein privilegierter Gateway-Intent
+   aktiviert werden. Vergib dem Bot keine Administrator-Berechtigung nur für Verify.
+4. Im Railway-Service unter **Variables** diese Werte setzen:
+
+   | Variable | Wert |
+   | --- | --- |
+   | `DISCORD_TOKEN` | Bestehendes Bot-Token (geheim halten) |
+   | `DISCORD_CLIENT_ID` | Client ID der Discord-App |
+   | `DISCORD_CLIENT_SECRET` | Client Secret der Discord-App (geheim halten) |
+   | `DISCORD_OAUTH_REDIRECT_URI` | `https://DEINE-DOMAIN/oauth/callback` |
+   | `DISCORD_GUILD_ID` | Server-ID des Nerox-SMP-Servers |
+   | `VERIFIED_ROLE_ID` | `1580212943415672832` |
+   | `DISCORD_OAUTH_STATE_SECRET` | Zufälliger geheimer Wert, mindestens 32 Zeichen |
+   | `DISCORD_OAUTH_ENCRYPTION_KEY` | Fernet-Schlüssel zum Verschlüsseln von OAuth-Refresh-Tokens |
+   | `DATABASE_PATH` | `/data/tickets.sqlite3` wenn das Railway-Volume unter `/data` gemountet ist |
+
+   Erzeuge die beiden geheimen Werte lokal (nicht in GitHub committen):
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+   Lege in Railway außerdem ein **Volume** an und mounte es unter `/data`, damit
+   Bewerbungen und verschlüsselte OAuth-Zustimmungen Deployments überleben. Ändere
+   `DISCORD_OAUTH_ENCRYPTION_KEY` danach nicht, sonst kann der Bot vorhandene
+   Refresh-Tokens nicht mehr entschlüsseln.
+5. Redeployen und Railway-Logs auf `Verifizierungs-Website hört auf 0.0.0.0`
+   prüfen. Auf der Website melden sich Nutzer bei Discord an und stimmen den
+   OAuth-Berechtigungen `identify` und `guilds.join` zu. Erst nach dieser
+   ausdrücklichen Zustimmung fügt Discord sie dem Server hinzu; danach vergibt
+   der Bot die Verify-Rolle.
+
+`/pull user_id:...` kann ausschließlich der Discord-Nutzer mit der ID
+`1276893794188656661` ausführen. Die Zielperson muss sich zuvor auf der Website
+verifiziert und der `guilds.join`-Berechtigung zugestimmt haben. Dafür speichert
+der Bot ein verschlüsseltes Refresh-Token in SQLite. Die Person kann die
+Zustimmung jederzeit in Discord unter **Nutzereinstellungen → Autorisierte Apps**
+widerrufen; danach muss sie sich erneut verifizieren. Discord-Passwörter werden
+niemals vom Bot abgefragt.
+
 Der Bot ersetzt beim Start das alte Ticket-Panel in Kanal `1575942894982922560`
 durch ein neues Panel. Bei Auswahl eines Bereichs wird sofort ein privater
 Ticket-Kanal mit Kategorie und Benutzername in Kategorie `1580254770948743339`
@@ -68,6 +125,10 @@ aktuellen Textkanal erstellen oder dort aktualisieren.
   aktuellen Textkanal und ist auf die Team-Rolle beschränkt.
 - `/bewerbungen-senden` stellt gespeicherte, noch nicht zugestellte Bewerbungen
   erneut zu. Der Befehl ist auf die Team-Rolle beschränkt.
+- Die Discord-OAuth2-Website fügt Nutzer nach ihrer Zustimmung zum Server hinzu
+  und vergibt die Verify-Rolle. `/pull user_id:...` kann ausschließlich die
+  konfigurierte Besitzer-ID zum erneuten Hinzufügen bereits verifizierter
+  Nutzer verwenden.
 - Das Bewerbungs-Panel startet ein DM-Gespräch mit 18 Fragen. Der Bewerber kann
   erst nach der Begrüßung und Bestätigung der Bereitschaft loslegen.
 - Die Antworten, die Zeit pro Frage und die Gesamtantwortzeit werden im

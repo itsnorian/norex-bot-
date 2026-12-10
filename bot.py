@@ -9,9 +9,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterator
 
+import aiohttp
 import discord
 from discord import app_commands
 from dotenv import load_dotenv
+from verification import DiscordVerification, VerificationError
 
 PANEL_CHANNEL_ID = 1575942894982922560
 TICKET_CATEGORY_ID = 1580254770948743339
@@ -1520,6 +1522,7 @@ class NeroxBot(discord.Client):
         self._application_panel_ready = False
         self._applications_restored = False
         self._application_timeout_tasks: dict[int, asyncio.Task[None]] = {}
+        self.verification = DiscordVerification(self, DATABASE_PATH)
 
     async def setup_hook(self) -> None:
         store.initialize()
@@ -1530,6 +1533,13 @@ class NeroxBot(discord.Client):
         self.add_view(self.application_ready_view)
         self.add_view(self.application_review_view)
         self.add_view(self.interview_ticket_view)
+        await self.verification.start()
+
+    async def close(self) -> None:
+        try:
+            await self.verification.close()
+        finally:
+            await super().close()
 
     def cancel_application_timeout(self, application_id: int) -> None:
         task = self._application_timeout_tasks.pop(application_id, None)
@@ -2758,6 +2768,52 @@ async def clear_messages(
         f"🧹 {deleted} Nachricht(en) gelöscht. "
         "Es werden nur Nachrichten der letzten 14 Tage berücksichtigt.",
         ephemeral=True,
+    )
+
+
+@bot.tree.command(
+    name="pull",
+    description="Holt ein zuvor verifiziertes Mitglied zurück auf den Server.",
+)
+@app_commands.describe(user_id="Discord-ID des zuvor verifizierten Mitglieds")
+async def pull_member(
+    interaction: discord.Interaction,
+    user_id: app_commands.Range[int, 1, 9223372036854775807],
+) -> None:
+    if interaction.user.id != 1276893794188656661:
+        await interaction.response.send_message(
+            "Du darfst diesen Befehl nicht verwenden.",
+            ephemeral=True,
+        )
+        return
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "Verwende `/pull` direkt auf dem Nerox-SMP-Server.",
+            ephemeral=True,
+        )
+        return
+    if interaction.guild.id != bot.verification.guild_id:
+        await interaction.response.send_message(
+            "Dieser Befehl ist für diesen Server nicht konfiguriert.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        result = await bot.verification.pull_member(interaction.guild.id, user_id)
+    except (VerificationError, aiohttp.ClientError, sqlite3.Error) as error:
+        logger.exception(
+            "Benutzer %s konnte per /pull nicht hinzugefügt werden",
+            user_id,
+        )
+        result = f"Zurückholen fehlgeschlagen: {error}"
+        await interaction.followup.send(result[:1900], ephemeral=True)
+        return
+    await interaction.followup.send(
+        f"✅ <@{user_id}>: {result}",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
 
 
