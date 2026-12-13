@@ -1599,9 +1599,15 @@ class NeroxBot(discord.Client):
             await super().close()
 
     async def allow_interaction(
-        self, interaction: discord.Interaction
+        self,
+        interaction: discord.Interaction,
+        *,
+        allow_owner: bool = True,
     ) -> bool:
-        if not self.maintenance_mode or interaction.user.id == BOT_OWNER_ID:
+        if (
+            not self.maintenance_mode
+            or (allow_owner and interaction.user.id == BOT_OWNER_ID)
+        ):
             return True
         notice = (
             "🛠️ Der Bot befindet sich gerade wegen Wartungsarbeiten außer Betrieb. "
@@ -2233,7 +2239,7 @@ class NeroxBot(discord.Client):
     async def open_ticket(
         self, interaction: discord.Interaction, category_key: str
     ) -> None:
-        if not await self.allow_interaction(interaction):
+        if not await self.allow_interaction(interaction, allow_owner=False):
             return
         if (
             interaction.guild is None
@@ -2256,6 +2262,9 @@ class NeroxBot(discord.Client):
                     f"Du hast bereits ein offenes Ticket: <#{existing_channel_id}>",
                     ephemeral=True,
                 )
+                return
+
+            if not await self.allow_interaction(interaction, allow_owner=False):
                 return
 
             channel = await self.create_ticket_channel(
@@ -2591,36 +2600,44 @@ class NeroxBot(discord.Client):
         panel_embed.set_footer(text="Nerox SMP | Sichere Discord-OAuth2-Verifizierung")
         view = VerificationPanelView(self, website_url)
 
+        previous_messages: dict[int, discord.Message] = {}
         message: discord.Message | None = None
         message_id = self.verification.get_panel_message_id()
         if message_id:
             try:
-                message = await channel.fetch_message(int(message_id))
+                stored_message = await channel.fetch_message(int(message_id))
             except discord.NotFound:
-                message = None
+                stored_message = None
+            else:
+                if self.user and stored_message.author.id == self.user.id:
+                    message = stored_message
+                    previous_messages[stored_message.id] = stored_message
+
+        if self.user:
+            async for old_message in channel.history(limit=None):
+                if self._is_verification_panel_message(old_message):
+                    previous_messages[old_message.id] = old_message
+                    if message is None:
+                        message = old_message
+
         if message is None:
             message = await channel.send(embed=panel_embed, view=view)
         else:
             await message.edit(embed=panel_embed, view=view)
         self.verification.set_panel_message_id(message.id)
-        if self.user:
+        for old_message in previous_messages.values():
+            if old_message.id == message.id:
+                continue
             try:
-                async for old_message in channel.history(limit=100):
-                    if (
-                        old_message.id != message.id
-                        and old_message.author.id == self.user.id
-                        and any(
-                            old_embed.title == "✅ Nerox SMP – Verifizierung"
-                            for old_embed in old_message.embeds
-                        )
-                    ):
-                        await old_message.delete(
-                            reason="Veraltetes Verify-Panel beim Bot-Update entfernt"
-                        )
+                await old_message.delete(
+                    reason="Veraltetes Verify-Panel beim Bot-Update entfernt"
+                )
             except discord.HTTPException:
                 logger.exception(
-                    "Alte Verify-Panels in Kanal %s konnten nicht bereinigt werden",
-                    channel.id,
+                    "Altes Verify-Panel %s konnte nicht gelöscht werden. "
+                    "Der Bot benötigt im Verify-Kanal die Berechtigung "
+                    "'Nachrichten verwalten'.",
+                    old_message.id,
                 )
         logger.info(
             "Verify-Panel in Kanal %s mit Website-Link %s bereit",
@@ -2628,6 +2645,32 @@ class NeroxBot(discord.Client):
             website_url,
         )
         return channel
+
+    def _is_verification_panel_message(self, message: discord.Message) -> bool:
+        if self.user is None or message.author.id != self.user.id:
+            return False
+
+        for embed in message.embeds:
+            text = " ".join(
+                (
+                    embed.title or "",
+                    embed.description or "",
+                    embed.footer.text or "",
+                    *(field.name + " " + field.value for field in embed.fields),
+                )
+            ).casefold()
+            if (
+                "nerox" in text
+                and ("verifiz" in text or "verify" in text)
+            ):
+                return True
+
+        return any(
+            getattr(component, "url", None)
+            and component.url.startswith(self.verification.public_url)
+            for row in message.components
+            for component in row.children
+        )
 
     async def ensure_panel(self, *, recreate: bool = False) -> discord.TextChannel:
         channel = self.get_channel(PANEL_CHANNEL_ID)

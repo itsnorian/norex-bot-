@@ -317,21 +317,21 @@ class DiscordVerification:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#07090d">
+  <meta name="theme-color" content="#070707">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Sichere Discord-Verifizierung für Nerox SMP.">
   <title>{safe_title} · Nerox SMP</title>
   <style>
     :root {{
       color-scheme: dark;
-      --bg: #07090d;
-      --panel: rgba(15, 18, 24, .88);
+      --bg: #070707;
+      --panel: rgba(18, 18, 18, .92);
       --line: rgba(255, 255, 255, .09);
-      --muted: #929aa8;
-      --text: #f4f5f7;
-      --accent: #c8ff5f;
-      --accent-2: #a7df43;
-      --danger: #ff777d;
+      --muted: #999999;
+      --text: #f5f5f5;
+      --accent: #ededed;
+      --accent-2: #bdbdbd;
+      --danger: #d0d0d0;
     }}
     *, *::before, *::after {{ box-sizing: border-box; }}
     html {{ min-width: 320px; background: var(--bg); }}
@@ -341,8 +341,8 @@ class DiscordVerification:
       overflow-x: hidden;
       color: var(--text);
       background:
-        radial-gradient(ellipse at 14% 12%, rgba(200, 255, 95, .09), transparent 34rem),
-        radial-gradient(ellipse at 89% 78%, rgba(91, 126, 181, .11), transparent 38rem),
+        radial-gradient(ellipse at 14% 12%, rgba(255, 255, 255, .045), transparent 34rem),
+        radial-gradient(ellipse at 89% 78%, rgba(255, 255, 255, .025), transparent 38rem),
         var(--bg);
       font: 15px/1.65 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       -webkit-font-smoothing: antialiased;
@@ -370,8 +370,8 @@ class DiscordVerification:
       pointer-events: none;
       animation: drift 16s ease-in-out infinite alternate;
     }}
-    .ambient-one {{ top: -17rem; left: -12rem; background: #c8ff5f; }}
-    .ambient-two {{ right: -17rem; bottom: -19rem; background: #728cff; animation-delay: -7s; }}
+    .ambient-one {{ top: -17rem; left: -12rem; background: #bdbdbd; }}
+    .ambient-two {{ right: -17rem; bottom: -19rem; background: #777777; animation-delay: -7s; }}
     .shell {{
       position: relative;
       z-index: 1;
@@ -395,19 +395,19 @@ class DiscordVerification:
       width: 38px;
       height: 38px;
       place-items: center;
-      border: 1px solid rgba(200,255,95,.36);
+      border: 1px solid rgba(255,255,255,.24);
       border-radius: 12px;
       color: var(--accent);
-      background: linear-gradient(145deg, rgba(200,255,95,.15), rgba(200,255,95,.025));
-      box-shadow: inset 0 1px rgba(255,255,255,.12), 0 0 26px rgba(200,255,95,.08);
+      background: linear-gradient(145deg, rgba(255,255,255,.12), rgba(255,255,255,.025));
+      box-shadow: inset 0 1px rgba(255,255,255,.12), 0 0 26px rgba(255,255,255,.06);
       font-size: 18px;
       font-weight: 850;
       letter-spacing: -.08em;
     }}
     .brand-name {{ display: block; font-size: 13px; font-weight: 780; letter-spacing: .13em; }}
     .brand-caption {{ display: block; margin-top: 1px; color: var(--muted); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; }}
-    .top-note {{ display: inline-flex; align-items: center; gap: 9px; color: #b6bdc7; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }}
-    .top-note::before {{ width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px rgba(200,255,95,.7); content: ""; }}
+    .top-note {{ display: inline-flex; align-items: center; gap: 9px; color: #b8b8b8; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }}
+    .top-note::before {{ width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px rgba(255,255,255,.42); content: ""; }}
     main {{
       flex: 1;
       display: grid;
@@ -429,7 +429,7 @@ class DiscordVerification:
       text-wrap: balance;
     }}
     h1 span {{ color: var(--accent); }}
-    .lead {{ max-width: 560px; margin: 0; color: #aeb5bf; font-size: clamp(15px, 1.7vw, 18px); line-height: 1.75; }}
+    .lead {{ max-width: 560px; margin: 0; color: #b0b0b0; font-size: clamp(15px, 1.7vw, 18px); line-height: 1.75; }}
     .status {{
       display: flex;
       align-items: flex-start;
@@ -440,7 +440,7 @@ class DiscordVerification:
       border-left: 2px solid var(--accent);
       border-radius: 14px;
       background: linear-gradient(110deg, rgba(255,255,255,.045), rgba(255,255,255,.015));
-      color: #c5cbd3;
+      color: #c7c7c7;
       font-size: 13px;
       overflow-wrap: anywhere;
     }}
@@ -458,24 +458,24 @@ class DiscordVerification:
       gap: 13px;
       padding: 0 22px;
       overflow: hidden;
-      border: 1px solid rgba(200,255,95,.56);
+      border: 1px solid rgba(255,255,255,.72);
       border-radius: 12px;
-      color: #101407;
-      background: linear-gradient(115deg, var(--accent), #b8ef55 58%, #d7ff8b);
-      box-shadow: 0 8px 30px rgba(200,255,95,.14), inset 0 1px rgba(255,255,255,.56);
+      color: #101010;
+      background: linear-gradient(115deg, #f3f3f3, #c9c9c9 58%, #ffffff);
+      box-shadow: 0 8px 30px rgba(255,255,255,.09), inset 0 1px rgba(255,255,255,.56);
       text-decoration: none;
       font-size: 13px;
       font-weight: 800;
       transition: transform .2s ease, box-shadow .2s ease, filter .2s ease;
     }}
     a.button::after {{ position: absolute; inset: -50% auto -50% -35%; width: 22%; transform: rotate(20deg); background: rgba(255,255,255,.5); content: ""; transition: left .55s ease; }}
-    a.button:hover {{ transform: translateY(-2px); box-shadow: 0 13px 36px rgba(200,255,95,.24), inset 0 1px rgba(255,255,255,.56); filter: saturate(1.08); }}
+    a.button:hover {{ transform: translateY(-2px); box-shadow: 0 13px 36px rgba(255,255,255,.16), inset 0 1px rgba(255,255,255,.56); filter: brightness(1.04); }}
     a.button:hover::after {{ left: 120%; }}
     a.button:active {{ transform: translateY(0); }}
     a.button:focus-visible {{ outline: 3px solid #fff; outline-offset: 4px; }}
     .arrow {{ font-size: 18px; line-height: 1; }}
-    .privacy {{ color: #8c95a2; font-size: 11px; }}
-    .privacy strong {{ color: #c3c9d1; font-weight: 650; }}
+    .privacy {{ color: #909090; font-size: 11px; }}
+    .privacy strong {{ color: #c7c7c7; font-weight: 650; }}
     .secure-card {{
       position: relative;
       padding: clamp(24px, 3vw, 35px);
@@ -489,21 +489,21 @@ class DiscordVerification:
       backdrop-filter: blur(18px);
       animation: rise-in .8s cubic-bezier(.2,.7,.2,1) .22s both;
     }}
-    .secure-card::before {{ position: absolute; top: -100px; right: -90px; width: 220px; height: 220px; border: 1px solid rgba(200,255,95,.11); border-radius: 50%; box-shadow: 0 0 0 22px rgba(200,255,95,.018), 0 0 0 46px rgba(200,255,95,.014); content: ""; }}
+    .secure-card::before {{ position: absolute; top: -100px; right: -90px; width: 220px; height: 220px; border: 1px solid rgba(255,255,255,.10); border-radius: 50%; box-shadow: 0 0 0 22px rgba(255,255,255,.018), 0 0 0 46px rgba(255,255,255,.014); content: ""; }}
     .card-head {{ position: relative; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 22px; border-bottom: 1px solid var(--line); }}
-    .card-title {{ color: #e7eaf0; font-size: 12px; font-weight: 760; letter-spacing: .13em; text-transform: uppercase; }}
-    .secure-pill {{ display: inline-flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid rgba(200,255,95,.2); border-radius: 99px; color: var(--accent); background: rgba(200,255,95,.055); font-size: 9px; font-weight: 720; letter-spacing: .1em; text-transform: uppercase; }}
+    .card-title {{ color: #e9e9e9; font-size: 12px; font-weight: 760; letter-spacing: .13em; text-transform: uppercase; }}
+    .secure-pill {{ display: inline-flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid rgba(255,255,255,.18); border-radius: 99px; color: var(--accent); background: rgba(255,255,255,.045); font-size: 9px; font-weight: 720; letter-spacing: .1em; text-transform: uppercase; }}
     .secure-pill::before {{ width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; content: ""; }}
     .steps {{ position: relative; display: grid; gap: 0; margin-top: 11px; }}
-    .steps::before {{ position: absolute; top: 27px; bottom: 28px; left: 16px; width: 1px; background: linear-gradient(var(--accent), rgba(200,255,95,.12)); content: ""; }}
+    .steps::before {{ position: absolute; top: 27px; bottom: 28px; left: 16px; width: 1px; background: linear-gradient(var(--accent), rgba(255,255,255,.12)); content: ""; }}
     .step {{ position: relative; display: grid; grid-template-columns: 33px 1fr; gap: 14px; padding: 17px 0; }}
-    .step-number {{ z-index: 1; display: grid; width: 33px; height: 33px; place-items: center; border: 1px solid rgba(200,255,95,.22); border-radius: 10px; color: var(--accent); background: #11160e; font-size: 10px; font-weight: 800; }}
+    .step-number {{ z-index: 1; display: grid; width: 33px; height: 33px; place-items: center; border: 1px solid rgba(255,255,255,.20); border-radius: 10px; color: var(--accent); background: #151515; font-size: 10px; font-weight: 800; }}
     .step h2 {{ margin: 1px 0 4px; font-size: 13px; font-weight: 700; letter-spacing: -.01em; }}
     .step p {{ margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }}
-    .card-foot {{ display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 19px; border-top: 1px solid var(--line); color: #828b98; font-size: 10px; }}
-    .lock {{ display: grid; width: 27px; height: 27px; place-items: center; border-radius: 8px; color: var(--accent); background: rgba(200,255,95,.08); font-size: 13px; }}
-    footer {{ display: flex; justify-content: space-between; gap: 16px; padding: 21px 0 25px; border-top: 1px solid var(--line); color: #727b88; font-size: 10px; letter-spacing: .06em; animation: fade-in .8s ease .4s both; }}
-    footer span:last-child {{ color: #929aa6; }}
+    .card-foot {{ display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 19px; border-top: 1px solid var(--line); color: #888888; font-size: 10px; }}
+    .lock {{ display: grid; width: 27px; height: 27px; place-items: center; border-radius: 8px; color: var(--accent); background: rgba(255,255,255,.07); font-size: 13px; }}
+    footer {{ display: flex; justify-content: space-between; gap: 16px; padding: 21px 0 25px; border-top: 1px solid var(--line); color: #7b7b7b; font-size: 10px; letter-spacing: .06em; animation: fade-in .8s ease .4s both; }}
+    footer span:last-child {{ color: #999999; }}
     @keyframes rise-in {{ from {{ opacity: 0; transform: translateY(18px); }} to {{ opacity: 1; transform: translateY(0); }} }}
     @keyframes fade-in {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
     @keyframes drift {{ from {{ transform: translate3d(-2%, -1%, 0) scale(.92); }} to {{ transform: translate3d(5%, 4%, 0) scale(1.08); }} }}
