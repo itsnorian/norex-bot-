@@ -18,6 +18,7 @@ from verification import DiscordVerification, VerificationError
 PANEL_CHANNEL_ID = 1575942894982922560
 TICKET_CATEGORY_ID = 1580254770948743339
 STAFF_ROLE_ID = 1580250287354937515
+BOT_OWNER_ID = 1276893794188656661
 BASE_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = Path(
     os.getenv("DATABASE_PATH", str(BASE_DIR / "tickets.sqlite3"))
@@ -54,6 +55,8 @@ CLEAR_BATCH_INTERVAL = 20
 DISCORD_BULK_DELETE_MAX_AGE = timedelta(days=14)
 CLEAR_LOCK = asyncio.Lock()
 CLEAR_LAST_BATCH_AT: float | None = None
+COMMAND_SYNC_RETRY_INTERVAL = 30
+MAINTENANCE_STATE_KEY = "maintenance_mode"
 
 CATEGORIES = {
     "support": ("Support", "🎫"),
@@ -72,6 +75,16 @@ logger = logging.getLogger("nerox-ticket-bot")
 load_dotenv(BASE_DIR / ".env")
 if not os.getenv("DISCORD_TOKEN"):
     load_dotenv(BASE_DIR / "env")
+
+
+class NeroxCommandTree(app_commands.CommandTree):
+    def __init__(self, client: "NeroxBot") -> None:
+        super().__init__(client)
+        self.nerox_client = client
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        client = self.nerox_client
+        return await client.allow_interaction(interaction)
 
 
 class TicketStore:
@@ -693,10 +706,20 @@ async def report_interaction_error(
         logger.exception("Fehlermeldung konnte nicht an den Benutzer gesendet werden")
 
 
-class TicketPanel(discord.ui.View):
-    def __init__(self, bot: "NeroxBot") -> None:
-        super().__init__(timeout=None)
+class NeroxView(discord.ui.View):
+    def __init__(
+        self, bot: "NeroxBot", *, timeout: float | None = None
+    ) -> None:
+        super().__init__(timeout=timeout)
         self.bot = bot
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await self.bot.allow_interaction(interaction)
+
+
+class TicketPanel(NeroxView):
+    def __init__(self, bot: "NeroxBot") -> None:
+        super().__init__(bot, timeout=None)
         self.add_item(TicketCategorySelect(bot))
 
     async def on_error(
@@ -708,10 +731,9 @@ class TicketPanel(discord.ui.View):
         await report_interaction_error(interaction, error)
 
 
-class LegacyTicketPanel(discord.ui.View):
+class LegacyTicketPanel(NeroxView):
     def __init__(self, bot: "NeroxBot") -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
+        super().__init__(bot, timeout=None)
         for category_key, (category_name, emoji) in CATEGORIES.items():
             button = discord.ui.Button(
                 label=category_name,
@@ -776,10 +798,9 @@ class TicketCategorySelect(discord.ui.Select):
         await self.bot.open_ticket(interaction, category_key)
 
 
-class DeleteConfirmView(discord.ui.View):
+class DeleteConfirmView(NeroxView):
     def __init__(self, bot: "NeroxBot", channel_id: int) -> None:
-        super().__init__(timeout=60)
-        self.bot = bot
+        super().__init__(bot, timeout=60)
         self.channel_id = channel_id
 
     async def on_error(
@@ -867,10 +888,9 @@ class DeleteConfirmView(discord.ui.View):
         )
 
 
-class TicketControls(discord.ui.View):
+class TicketControls(NeroxView):
     def __init__(self, bot: "NeroxBot") -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
+        super().__init__(bot, timeout=None)
 
     async def on_error(
         self,
@@ -1158,10 +1178,9 @@ def application_review_embeds(
     return embeds
 
 
-class ApplicationPanelView(discord.ui.View):
+class ApplicationPanelView(NeroxView):
     def __init__(self, bot: "NeroxBot") -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
+        super().__init__(bot, timeout=None)
 
     @discord.ui.button(
         label="Bewerbung starten",
@@ -1175,10 +1194,9 @@ class ApplicationPanelView(discord.ui.View):
         await self.bot.begin_application(interaction)
 
 
-class ApplicationReadyView(discord.ui.View):
+class ApplicationReadyView(NeroxView):
     def __init__(self, bot: "NeroxBot") -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
+        super().__init__(bot, timeout=None)
 
     @discord.ui.button(
         label="Ja, ich bin bereit",
@@ -1238,6 +1256,9 @@ class ApplicationDecisionModal(discord.ui.Modal):
             required=True,
         )
         self.add_item(self.reason)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await self.bot.allow_interaction(interaction)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1357,10 +1378,9 @@ class ApplicationDecisionModal(discord.ui.Modal):
         )
 
 
-class ApplicationReviewView(discord.ui.View):
+class ApplicationReviewView(NeroxView):
     def __init__(self, bot: "NeroxBot") -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
+        super().__init__(bot, timeout=None)
 
     async def get_application(
         self, interaction: discord.Interaction
@@ -1443,10 +1463,9 @@ class ApplicationReviewView(discord.ui.View):
         await self.bot.create_interview_ticket(interaction, application)
 
 
-class InterviewTicketView(discord.ui.View):
+class InterviewTicketView(NeroxView):
     def __init__(self, bot: "NeroxBot", application_id: int) -> None:
-        super().__init__(timeout=None)
-        self.bot = bot
+        super().__init__(bot, timeout=None)
         self.application_id = application_id
 
     @discord.ui.button(
@@ -1505,14 +1524,15 @@ class InterviewTicketView(discord.ui.View):
         return modal
 
 
-class VerificationPanelView(discord.ui.View):
-    def __init__(self, website_url: str) -> None:
-        super().__init__(timeout=None)
+class VerificationPanelView(NeroxView):
+    def __init__(self, bot: "NeroxBot", website_url: str) -> None:
+        super().__init__(bot, timeout=None)
         self.add_item(
             discord.ui.Button(
                 label="🌐 Website öffnen",
                 style=discord.ButtonStyle.link,
                 url=f"{website_url}/",
+                disabled=bot.maintenance_mode,
             )
         )
 
@@ -1521,7 +1541,7 @@ class NeroxBot(discord.Client):
     def __init__(self) -> None:
         intents = discord.Intents.default()
         super().__init__(intents=intents)
-        self.tree = app_commands.CommandTree(self)
+        self.tree = NeroxCommandTree(self)
         self.panel_view = TicketPanel(self)
         self.legacy_panel_view = LegacyTicketPanel(self)
         self.ticket_controls = TicketControls(self)
@@ -1536,6 +1556,7 @@ class NeroxBot(discord.Client):
         self._applications_restored = False
         self._application_timeout_tasks: dict[int, asyncio.Task[None]] = {}
         self._discord_setup_task: asyncio.Task[None] | None = None
+        self.maintenance_mode = False
         verification_database_path = Path(
             os.getenv(
                 "VERIFICATION_DATABASE_PATH",
@@ -1550,6 +1571,11 @@ class NeroxBot(discord.Client):
 
     async def setup_hook(self) -> None:
         store.initialize()
+        self.maintenance_mode = (
+            store.get_state(MAINTENANCE_STATE_KEY) == "on"
+        )
+        if self.maintenance_mode:
+            logger.warning("Wartungsmodus aus persistiertem Zustand aktiviert")
         self.add_view(self.panel_view)
         self.add_view(self.legacy_panel_view)
         self.add_view(self.ticket_controls)
@@ -1571,6 +1597,27 @@ class NeroxBot(discord.Client):
             await self.verification.close()
         finally:
             await super().close()
+
+    async def allow_interaction(
+        self, interaction: discord.Interaction
+    ) -> bool:
+        if not self.maintenance_mode or interaction.user.id == BOT_OWNER_ID:
+            return True
+        notice = (
+            "🛠️ Der Bot befindet sich gerade wegen Wartungsarbeiten außer Betrieb. "
+            "Bitte versuche es später erneut."
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(notice, ephemeral=True)
+            else:
+                await interaction.response.send_message(notice, ephemeral=True)
+        except discord.HTTPException:
+            logger.exception(
+                "Wartungshinweis konnte für Interaktion %s nicht gesendet werden",
+                interaction.id,
+            )
+        return False
 
     def cancel_application_timeout(self, application_id: int) -> None:
         task = self._application_timeout_tasks.pop(application_id, None)
@@ -1759,6 +1806,13 @@ class NeroxBot(discord.Client):
             return
         application = store.get_active_application_for_user(message.author.id)
         if application is None:
+            return
+        if self.maintenance_mode and message.author.id != BOT_OWNER_ID:
+            await message.reply(
+                "🛠️ Bewerbungen sind wegen Wartungsarbeiten vorübergehend pausiert. "
+                "Deine bisher gespeicherten Antworten bleiben erhalten.",
+                mention_author=False,
+            )
             return
         application_id = int(application["id"])
         if store.expire_inactive_application(application_id, time.time()):
@@ -2245,6 +2299,29 @@ class NeroxBot(discord.Client):
                 custom_id,
                 interaction.id,
             )
+            if (
+                self.maintenance_mode
+                and interaction.user.id != BOT_OWNER_ID
+                and interaction.type
+                in (
+                    discord.InteractionType.component,
+                    discord.InteractionType.modal_submit,
+                )
+            ):
+                if not interaction.response.is_done():
+                    try:
+                        await interaction.response.send_message(
+                            "🛠️ Der Bot befindet sich gerade wegen Wartungsarbeiten "
+                            "außer Betrieb. Bitte versuche es später erneut.",
+                            ephemeral=True,
+                        )
+                    except discord.HTTPException:
+                        logger.exception(
+                            "Wartungshinweis konnte für Interaktion %s nicht "
+                            "gesendet werden",
+                            interaction.id,
+                        )
+                return
             if interaction.type is discord.InteractionType.component:
                 asyncio.create_task(
                     self._route_component_interaction(interaction),
@@ -2510,7 +2587,7 @@ class NeroxBot(discord.Client):
             inline=False,
         )
         panel_embed.set_footer(text="Nerox SMP | Sichere Discord-OAuth2-Verifizierung")
-        view = VerificationPanelView(website_url)
+        view = VerificationPanelView(self, website_url)
 
         message: discord.Message | None = None
         message_id = self.verification.get_panel_message_id()
@@ -2658,9 +2735,15 @@ class NeroxBot(discord.Client):
             if not force and guild.id in self._synced_guild_ids:
                 continue
             guild_ref = discord.Object(id=guild.id)
+            self.tree.copy_global_to(guild=guild_ref)
             try:
                 synced_commands = await self.tree.sync(guild=guild_ref)
-            except (discord.HTTPException, app_commands.CommandSyncFailure):
+            except (
+                discord.HTTPException,
+                app_commands.CommandSyncFailure,
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+            ):
                 logger.exception(
                     "Slash-Befehle für Server %s (%s) konnten nicht synchronisiert "
                     "werden. Prüfe den applications.commands Invite-Scope und "
@@ -2670,7 +2753,9 @@ class NeroxBot(discord.Client):
                 )
                 all_synced = False
             else:
-                self._synced_guild_ids.add(guild.id)
+                expected_names = {command.name for command in commands}
+                synced_names = {command.name for command in synced_commands}
+                missing_names = expected_names - synced_names
                 logger.info(
                     "Slash-Befehle für Server %s (%s) synchronisiert (%s): %s",
                     guild.name,
@@ -2678,6 +2763,17 @@ class NeroxBot(discord.Client):
                     len(synced_commands),
                     ", ".join(command.name for command in synced_commands),
                 )
+                if missing_names:
+                    logger.error(
+                        "Slash-Sync für Server %s (%s) lieferte nicht alle Befehle; "
+                        "fehlend: %s. Neuer Versuch folgt.",
+                        guild.name,
+                        guild.id,
+                        ", ".join(sorted(missing_names)),
+                    )
+                    all_synced = False
+                else:
+                    self._synced_guild_ids.add(guild.id)
         return all_synced
 
     async def _initialize_discord_features(self) -> None:
@@ -2739,9 +2835,10 @@ class NeroxBot(discord.Client):
                 return
 
             logger.warning(
-                "Discord-Setup unvollständig; erneuter Versuch in 30 Sekunden."
+                "Discord-Setup unvollständig; erneuter Versuch in %s Sekunden.",
+                COMMAND_SYNC_RETRY_INTERVAL,
             )
-            await asyncio.sleep(30)
+            await asyncio.sleep(COMMAND_SYNC_RETRY_INTERVAL)
 
     async def on_ready(self) -> None:
         logger.info(
@@ -3035,7 +3132,7 @@ async def pull_member(
     interaction: discord.Interaction,
     user_id: app_commands.Range[int, 1, 9223372036854775807],
 ) -> None:
-    if interaction.user.id != 1276893794188656661:
+    if interaction.user.id != BOT_OWNER_ID:
         await interaction.response.send_message(
             "Du darfst diesen Befehl nicht verwenden.",
             ephemeral=True,
@@ -3070,6 +3167,108 @@ async def pull_member(
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
+
+
+@bot.tree.command(
+    name="befehle-sync",
+    description="Erzwingt eine erneute Synchronisierung der Server-Befehle.",
+)
+async def resync_commands(interaction: discord.Interaction) -> None:
+    if interaction.user.id != BOT_OWNER_ID:
+        await interaction.response.send_message(
+            "Du darfst diesen Befehl nicht verwenden.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    bot._synced_guild_ids.clear()
+    success = await bot._sync_commands_for_guilds(force=True)
+    if success:
+        await interaction.followup.send(
+            "✅ Slash-Befehle wurden für alle verbundenen Server erneut "
+            "synchronisiert. Starte Discord auf dem Handy einmal neu.",
+            ephemeral=True,
+        )
+        return
+
+    if bot._discord_setup_task is None or bot._discord_setup_task.done():
+        bot._discord_setup_task = asyncio.create_task(
+            bot._initialize_discord_features(),
+            name="nerox-discord-setup",
+        )
+    await interaction.followup.send(
+        "❌ Der Slash-Sync ist fehlgeschlagen. Der Bot versucht es automatisch "
+        "alle 30 Sekunden erneut. Prüfe die Railway-Logs auf "
+        "`Slash-Befehle ... konnten nicht synchronisiert werden`.",
+        ephemeral=True,
+    )
+
+
+maintenance_group = app_commands.Group(
+    name="wartungsarbeit",
+    description="Schaltet Wartungsarbeiten für Bot-Befehle und Panels ein oder aus.",
+)
+
+
+@maintenance_group.command(name="on", description="Aktiviert den Wartungsmodus.")
+async def maintenance_on(interaction: discord.Interaction) -> None:
+    if interaction.user.id != BOT_OWNER_ID:
+        await interaction.response.send_message(
+            "Nur der Bot-Besitzer darf den Wartungsmodus ändern.",
+            ephemeral=True,
+        )
+        return
+    bot.maintenance_mode = True
+    store.set_state(MAINTENANCE_STATE_KEY, "on")
+    logger.warning("Wartungsmodus von Besitzer %s aktiviert", interaction.user.id)
+    try:
+        await bot.ensure_verification_panel()
+    except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+        logger.exception("Verify-Panel konnte für Wartungsarbeiten nicht deaktiviert werden")
+        await interaction.response.send_message(
+            "🛠️ Wartungsmodus ist aktiv und Bot-Aktionen sind gesperrt. "
+            "Das Verify-Panel konnte nicht aktualisiert werden; prüfe die Bot-Rechte "
+            "im Verify-Kanal.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        "🛠️ Wartungsmodus ist **aktiv**. Befehle und Panel-Aktionen sind für "
+        "alle außer dir gesperrt. Der Website-Button im Verify-Panel ist deaktiviert.",
+        ephemeral=True,
+    )
+
+
+@maintenance_group.command(name="off", description="Deaktiviert den Wartungsmodus.")
+async def maintenance_off(interaction: discord.Interaction) -> None:
+    if interaction.user.id != BOT_OWNER_ID:
+        await interaction.response.send_message(
+            "Nur der Bot-Besitzer darf den Wartungsmodus ändern.",
+            ephemeral=True,
+        )
+        return
+    bot.maintenance_mode = False
+    store.set_state(MAINTENANCE_STATE_KEY, "off")
+    logger.info("Wartungsmodus von Besitzer %s deaktiviert", interaction.user.id)
+    try:
+        await bot.ensure_verification_panel()
+    except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+        logger.exception("Verify-Panel konnte nach der Wartung nicht aktiviert werden")
+        await interaction.response.send_message(
+            "✅ Wartungsmodus ist aus. Bot-Aktionen sind wieder verfügbar; "
+            "das Verify-Panel konnte jedoch nicht aktualisiert werden. "
+            "Prüfe die Bot-Rechte im Verify-Kanal.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        "✅ Wartungsmodus ist **aus**. Befehle, Panel-Aktionen und Verify-Website "
+        "sind wieder verfügbar.",
+        ephemeral=True,
+    )
+
+
+bot.tree.add_command(maintenance_group)
 
 
 def main() -> None:

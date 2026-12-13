@@ -45,6 +45,16 @@ wenn der Discord-Gateway verbunden ist.
 - `/bewerbungen-senden` - stellt gespeicherte Bewerbungen erneut zu.
 - `/clear` - löscht bis zu 1000 aktuelle Nachrichten.
 - `/pull` - holt ein verifiziertes Mitglied zurück (nur für die Besitzer-ID).
+- `/befehle-sync` - synchronisiert Slash-Befehle erneut (nur für die Besitzer-ID).
+- `/wartungsarbeit on` und `/wartungsarbeit off` - schalten den Wartungsmodus
+  (nur für die Besitzer-ID). Befehle, Button-Aktionen und laufende Bewerbungen
+  werden pausiert; der Verify-Website-Link wird währenddessen deaktiviert.
+
+Der Slash-Sync kopiert die registrierten globalen Befehle vor dem Guild-Sync.
+Bei Sync-Fehlern wiederholt der Bot den Vorgang alle 30 Sekunden und protokolliert
+die Ursache. Wenn Discord-Befehle trotz erfolgreichem Sync in einem Client nicht
+erscheinen, kann der Besitzer `/befehle-sync` ausführen; zusätzlich Discord auf
+dem betroffenen Gerät vollständig schließen und erneut öffnen.
 
 ## Discord-OAuth2-Verifizierung und Railway-Website
 
