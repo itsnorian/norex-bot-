@@ -292,52 +292,290 @@ class DiscordVerification:
         response.headers["X-Frame-Options"] = "DENY"
         return response
 
-    def _page(self, title: str, message: str, *, error: bool = False) -> web.Response:
-        color = "#fb7185" if error else "#34d399"
+    def _page(
+        self,
+        title: str,
+        message: str,
+        *,
+        error: bool = False,
+        verified: bool = False,
+    ) -> web.Response:
         safe_title = html.escape(title)
         safe_message = html.escape(message)
+        status_label = "Aktion erforderlich" if error else "Sicherer Zugang"
+        status_class = "error" if error else "success"
+        button_label = (
+            "Zur Startseite"
+            if verified
+            else "Erneut versuchen"
+            if error
+            else "Mit Discord fortfahren"
+        )
+        button_href = "/" if verified else "/verify"
         body = f"""<!doctype html>
 <html lang="de">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101522">
+  <meta name="theme-color" content="#07090d">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Sichere Discord-Verifizierung für Nerox SMP.">
   <title>{safe_title} · Nerox SMP</title>
   <style>
-    * {{ box-sizing: border-box; }}
-    body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
-      padding: 24px; color: #eef2ff; background:
-      radial-gradient(ellipse at 15% 10%, #27345d 0, transparent 42%),
-      radial-gradient(ellipse at 85% 90%, #193c42 0, transparent 38%), #101522;
-      font: 16px/1.6 system-ui, sans-serif; }}
-    main {{ width: min(100%, 560px); padding: 38px; border: 1px solid #ffffff20;
-      border-radius: 24px; background: #171d2bcc; box-shadow: 0 24px 80px #0006;
-      backdrop-filter: blur(14px); }}
-    .logo {{ font-size: 13px; letter-spacing: .16em; text-transform: uppercase;
-      color: #a5b4fc; font-weight: 700; }}
-    h1 {{ margin: 12px 0; font-size: clamp(30px, 6vw, 42px); line-height: 1.1; }}
-    p {{ color: #c3cada; }}
-    .message {{ margin: 24px 0; padding: 16px; border-left: 3px solid {color};
-      border-radius: 8px; background: #ffffff0b; }}
-    a.button {{ display: inline-block; margin-top: 12px; padding: 13px 20px;
-      color: white; text-decoration: none; font-weight: 700; border-radius: 12px;
-      background: linear-gradient(110deg, #5865f2, #7885ff); }}
-    small {{ display: block; margin-top: 26px; color: #929cb1; }}
+    :root {{
+      color-scheme: dark;
+      --bg: #07090d;
+      --panel: rgba(15, 18, 24, .88);
+      --line: rgba(255, 255, 255, .09);
+      --muted: #929aa8;
+      --text: #f4f5f7;
+      --accent: #c8ff5f;
+      --accent-2: #a7df43;
+      --danger: #ff777d;
+    }}
+    *, *::before, *::after {{ box-sizing: border-box; }}
+    html {{ min-width: 320px; background: var(--bg); }}
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      overflow-x: hidden;
+      color: var(--text);
+      background:
+        radial-gradient(ellipse at 14% 12%, rgba(200, 255, 95, .09), transparent 34rem),
+        radial-gradient(ellipse at 89% 78%, rgba(91, 126, 181, .11), transparent 38rem),
+        var(--bg);
+      font: 15px/1.65 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }}
+    body::before {{
+      position: fixed;
+      z-index: 0;
+      inset: 0;
+      pointer-events: none;
+      content: "";
+      opacity: .16;
+      background-image: linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: linear-gradient(to bottom, black, transparent 88%);
+    }}
+    .ambient {{
+      position: fixed;
+      z-index: 0;
+      width: 28rem;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      filter: blur(110px);
+      opacity: .13;
+      pointer-events: none;
+      animation: drift 16s ease-in-out infinite alternate;
+    }}
+    .ambient-one {{ top: -17rem; left: -12rem; background: #c8ff5f; }}
+    .ambient-two {{ right: -17rem; bottom: -19rem; background: #728cff; animation-delay: -7s; }}
+    .shell {{
+      position: relative;
+      z-index: 1;
+      width: min(100% - 40px, 1120px);
+      min-height: 100vh;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+    }}
+    .topbar {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 92px;
+      border-bottom: 1px solid var(--line);
+      animation: fade-in .7s ease both;
+    }}
+    .brand {{ display: inline-flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; }}
+    .brand-mark {{
+      display: grid;
+      width: 38px;
+      height: 38px;
+      place-items: center;
+      border: 1px solid rgba(200,255,95,.36);
+      border-radius: 12px;
+      color: var(--accent);
+      background: linear-gradient(145deg, rgba(200,255,95,.15), rgba(200,255,95,.025));
+      box-shadow: inset 0 1px rgba(255,255,255,.12), 0 0 26px rgba(200,255,95,.08);
+      font-size: 18px;
+      font-weight: 850;
+      letter-spacing: -.08em;
+    }}
+    .brand-name {{ display: block; font-size: 13px; font-weight: 780; letter-spacing: .13em; }}
+    .brand-caption {{ display: block; margin-top: 1px; color: var(--muted); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; }}
+    .top-note {{ display: inline-flex; align-items: center; gap: 9px; color: #b6bdc7; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }}
+    .top-note::before {{ width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px rgba(200,255,95,.7); content: ""; }}
+    main {{
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1.18fr) minmax(290px, .82fr);
+      align-items: center;
+      gap: clamp(34px, 7vw, 100px);
+      padding: 74px 0 88px;
+    }}
+    .intro {{ animation: rise-in .75s cubic-bezier(.2,.7,.2,1) .08s both; }}
+    .eyebrow {{ display: flex; align-items: center; gap: 11px; color: var(--accent); font-size: 11px; font-weight: 750; letter-spacing: .2em; text-transform: uppercase; }}
+    .eyebrow::before {{ width: 25px; height: 1px; background: var(--accent); content: ""; }}
+    h1 {{
+      max-width: 690px;
+      margin: 22px 0 19px;
+      font-size: clamp(42px, 6.5vw, 76px);
+      font-weight: 760;
+      letter-spacing: -.065em;
+      line-height: .99;
+      text-wrap: balance;
+    }}
+    h1 span {{ color: var(--accent); }}
+    .lead {{ max-width: 560px; margin: 0; color: #aeb5bf; font-size: clamp(15px, 1.7vw, 18px); line-height: 1.75; }}
+    .status {{
+      display: flex;
+      align-items: flex-start;
+      gap: 13px;
+      margin-top: 31px;
+      padding: 17px 18px;
+      border: 1px solid var(--line);
+      border-left: 2px solid var(--accent);
+      border-radius: 14px;
+      background: linear-gradient(110deg, rgba(255,255,255,.045), rgba(255,255,255,.015));
+      color: #c5cbd3;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }}
+    .status.error {{ border-left-color: var(--danger); }}
+    .status-icon {{ flex: 0 0 auto; color: var(--accent); font-size: 15px; line-height: 1.5; }}
+    .status.error .status-icon {{ color: var(--danger); }}
+    .status-label {{ display: block; margin-bottom: 3px; color: var(--text); font-size: 11px; font-weight: 760; letter-spacing: .12em; text-transform: uppercase; }}
+    .actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 27px; }}
+    a.button {{
+      position: relative;
+      display: inline-flex;
+      min-height: 52px;
+      align-items: center;
+      justify-content: center;
+      gap: 13px;
+      padding: 0 22px;
+      overflow: hidden;
+      border: 1px solid rgba(200,255,95,.56);
+      border-radius: 12px;
+      color: #101407;
+      background: linear-gradient(115deg, var(--accent), #b8ef55 58%, #d7ff8b);
+      box-shadow: 0 8px 30px rgba(200,255,95,.14), inset 0 1px rgba(255,255,255,.56);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 800;
+      transition: transform .2s ease, box-shadow .2s ease, filter .2s ease;
+    }}
+    a.button::after {{ position: absolute; inset: -50% auto -50% -35%; width: 22%; transform: rotate(20deg); background: rgba(255,255,255,.5); content: ""; transition: left .55s ease; }}
+    a.button:hover {{ transform: translateY(-2px); box-shadow: 0 13px 36px rgba(200,255,95,.24), inset 0 1px rgba(255,255,255,.56); filter: saturate(1.08); }}
+    a.button:hover::after {{ left: 120%; }}
+    a.button:active {{ transform: translateY(0); }}
+    a.button:focus-visible {{ outline: 3px solid #fff; outline-offset: 4px; }}
+    .arrow {{ font-size: 18px; line-height: 1; }}
+    .privacy {{ color: #8c95a2; font-size: 11px; }}
+    .privacy strong {{ color: #c3c9d1; font-weight: 650; }}
+    .secure-card {{
+      position: relative;
+      padding: clamp(24px, 3vw, 35px);
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,.11);
+      border-radius: 22px;
+      background:
+        linear-gradient(145deg, rgba(255,255,255,.055), transparent 46%),
+        var(--panel);
+      box-shadow: 0 30px 100px rgba(0,0,0,.42), inset 0 1px rgba(255,255,255,.055);
+      backdrop-filter: blur(18px);
+      animation: rise-in .8s cubic-bezier(.2,.7,.2,1) .22s both;
+    }}
+    .secure-card::before {{ position: absolute; top: -100px; right: -90px; width: 220px; height: 220px; border: 1px solid rgba(200,255,95,.11); border-radius: 50%; box-shadow: 0 0 0 22px rgba(200,255,95,.018), 0 0 0 46px rgba(200,255,95,.014); content: ""; }}
+    .card-head {{ position: relative; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 22px; border-bottom: 1px solid var(--line); }}
+    .card-title {{ color: #e7eaf0; font-size: 12px; font-weight: 760; letter-spacing: .13em; text-transform: uppercase; }}
+    .secure-pill {{ display: inline-flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid rgba(200,255,95,.2); border-radius: 99px; color: var(--accent); background: rgba(200,255,95,.055); font-size: 9px; font-weight: 720; letter-spacing: .1em; text-transform: uppercase; }}
+    .secure-pill::before {{ width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; content: ""; }}
+    .steps {{ position: relative; display: grid; gap: 0; margin-top: 11px; }}
+    .steps::before {{ position: absolute; top: 27px; bottom: 28px; left: 16px; width: 1px; background: linear-gradient(var(--accent), rgba(200,255,95,.12)); content: ""; }}
+    .step {{ position: relative; display: grid; grid-template-columns: 33px 1fr; gap: 14px; padding: 17px 0; }}
+    .step-number {{ z-index: 1; display: grid; width: 33px; height: 33px; place-items: center; border: 1px solid rgba(200,255,95,.22); border-radius: 10px; color: var(--accent); background: #11160e; font-size: 10px; font-weight: 800; }}
+    .step h2 {{ margin: 1px 0 4px; font-size: 13px; font-weight: 700; letter-spacing: -.01em; }}
+    .step p {{ margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }}
+    .card-foot {{ display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 19px; border-top: 1px solid var(--line); color: #828b98; font-size: 10px; }}
+    .lock {{ display: grid; width: 27px; height: 27px; place-items: center; border-radius: 8px; color: var(--accent); background: rgba(200,255,95,.08); font-size: 13px; }}
+    footer {{ display: flex; justify-content: space-between; gap: 16px; padding: 21px 0 25px; border-top: 1px solid var(--line); color: #727b88; font-size: 10px; letter-spacing: .06em; animation: fade-in .8s ease .4s both; }}
+    footer span:last-child {{ color: #929aa6; }}
+    @keyframes rise-in {{ from {{ opacity: 0; transform: translateY(18px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+    @keyframes fade-in {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
+    @keyframes drift {{ from {{ transform: translate3d(-2%, -1%, 0) scale(.92); }} to {{ transform: translate3d(5%, 4%, 0) scale(1.08); }} }}
+    @media (max-width: 760px) {{
+      .shell {{ width: min(100% - 32px, 560px); }}
+      .topbar {{ min-height: 76px; }}
+      main {{ grid-template-columns: 1fr; gap: 38px; padding: 54px 0 55px; }}
+      h1 {{ font-size: clamp(43px, 12vw, 66px); }}
+      .secure-card {{ max-width: 520px; }}
+      footer {{ flex-wrap: wrap; }}
+    }}
+    @media (max-width: 420px) {{
+      .top-note {{ font-size: 9px; letter-spacing: .07em; }}
+      .brand-caption {{ font-size: 8px; }}
+      .actions {{ align-items: flex-start; flex-direction: column; }}
+      a.button {{ width: 100%; }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+      *, *::before, *::after {{ scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }}
+    }}
   </style>
 </head>
-<body><main>
-  <div class="logo">Nerox SMP · Discord-Verifizierung</div>
-  <h1>{safe_title}</h1>
-  <div class="message">{safe_message}</div>
-  <p>Der Bot bittet Discord um die Berechtigungen <strong>identify</strong> und
-  <strong>guilds.join</strong>. Damit wird dein Discord-Konto erkannt und du
-  kannst dem Nerox-SMP-Server beitreten. Zum späteren Zurückholen mit
-  <code>/pull</code> speichert der Bot ein verschlüsseltes OAuth-Refresh-Token.
-  Du kannst den Zugriff jederzeit in deinen Discord-Nutzereinstellungen unter
-  <em>Autorisierte Apps</em> widerrufen.</p>
-  <a class="button" href="/verify">Mit Discord verifizieren</a>
-  <small>Es wird kein Discord-Passwort abgefragt. Die Anmeldung findet bei Discord statt.</small>
-</main></body></html>"""
+<body>
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Nerox SMP Startseite">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <span><span class="brand-name">NEROX SMP</span><span class="brand-caption">Community gateway</span></span>
+      </a>
+      <div class="top-note">Discord verification</div>
+    </header>
+    <main>
+      <section class="intro" aria-labelledby="page-title">
+        <div class="eyebrow">NEROX SMP <span aria-hidden="true">/</span> VERIFY</div>
+        <h1 id="page-title">{safe_title}<span>.</span></h1>
+        <p class="lead">Dein Zugang zum Nerox-SMP-Server. Schnell bestätigt, sicher über Discord und ohne dein Passwort mit uns zu teilen.</p>
+        <div class="status {status_class}" role="{'alert' if error else 'status'}">
+          <span class="status-icon" aria-hidden="true">{'!' if error else '✓'}</span>
+          <span><span class="status-label">{status_label}</span>{safe_message}</span>
+        </div>
+        <div class="actions">
+          <a class="button" href="{button_href}">{button_label}<span class="arrow" aria-hidden="true">↗</span></a>
+          <div class="privacy"><strong>Privat &amp; geschützt</strong><br>Authentifizierung direkt bei Discord</div>
+        </div>
+      </section>
+      <aside class="secure-card" aria-label="Ablauf der Verifizierung">
+        <div class="card-head">
+          <div class="card-title">Dein sicherer Zugang</div>
+          <div class="secure-pill">Protected</div>
+        </div>
+        <div class="steps">
+          <div class="step">
+            <div class="step-number">01</div>
+            <div><h2>Bei Discord anmelden</h2><p>Die Anmeldung findet ausschließlich auf der offiziellen Discord-Seite statt.</p></div>
+          </div>
+          <div class="step">
+            <div class="step-number">02</div>
+            <div><h2>Zugriff bestätigen</h2><p>Prüfe die angezeigten Berechtigungen und erteile deine Zustimmung.</p></div>
+          </div>
+          <div class="step">
+            <div class="step-number">03</div>
+            <div><h2>Server betreten</h2><p>Dein Discord-Konto wird hinzugefügt und erhält die Verify-Rolle.</p></div>
+          </div>
+        </div>
+        <div class="card-foot"><span class="lock" aria-hidden="true">⌑</span><span>Kein Passwort für Nerox SMP. Zugriff jederzeit widerrufbar.</span></div>
+      </aside>
+    </main>
+    <footer><span>© Nerox SMP · Community access</span><span>SECURE DISCORD OAUTH2</span></footer>
+  </div>
+</body></html>"""
         return web.Response(text=body, content_type="text/html")
 
     async def home(self, request: web.Request) -> web.Response:
@@ -659,6 +897,7 @@ class DiscordVerification:
                 "Verifizierung abgeschlossen",
                 "Dein Discord-Konto wurde bestätigt, du wurdest dem Nerox-SMP-Server "
                 "hinzugefügt und die Verify-Rolle wurde vergeben.",
+                verified=True,
             )
         response.del_cookie(STATE_COOKIE, path="/oauth/callback")
         return response
