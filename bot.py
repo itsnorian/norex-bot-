@@ -2233,6 +2233,8 @@ class NeroxBot(discord.Client):
     async def open_ticket(
         self, interaction: discord.Interaction, category_key: str
     ) -> None:
+        if not await self.allow_interaction(interaction):
+            return
         if (
             interaction.guild is None
             or not isinstance(interaction.user, discord.Member)
