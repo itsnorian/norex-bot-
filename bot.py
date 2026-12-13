@@ -3130,8 +3130,16 @@ async def clear_messages(
 @app_commands.describe(user_id="Discord-ID des zuvor verifizierten Mitglieds")
 async def pull_member(
     interaction: discord.Interaction,
-    user_id: app_commands.Range[int, 1, 9223372036854775807],
+    user_id: str,
 ) -> None:
+    user_id = user_id.strip()
+    if not (user_id.isascii() and user_id.isdigit() and 17 <= len(user_id) <= 20):
+        await interaction.response.send_message(
+            "Bitte gib eine gültige Discord-ID ein (nur Zahlen).",
+            ephemeral=True,
+        )
+        return
+    user_id = int(user_id)
     if interaction.user.id != BOT_OWNER_ID:
         await interaction.response.send_message(
             "Du darfst diesen Befehl nicht verwenden.",
