@@ -1564,7 +1564,7 @@ class NeroxBot(discord.Client):
     def __init__(self) -> None:
         intents = discord.Intents.default()
         members_intent_enabled = os.getenv(
-            "DISCORD_MEMBERS_INTENT", ""
+            "DISCORD_MEMBERS_INTENT", "true"
         ).strip().casefold() in {"1", "true", "yes", "on"}
         intents.members = members_intent_enabled
         super().__init__(intents=intents)

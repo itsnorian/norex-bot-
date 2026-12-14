@@ -9,13 +9,12 @@ funktionieren.
 1. Installiere Python 3.10 oder neuer.
 2. Erstelle im Discord Developer Portal einen Bot und aktiviere ihn mit den
    Berechtigungen **Manage Channels**, **View Channels**, **Send Messages**,
-   **Read Message History**, **Manage Messages** und **Embed Links**. Der
-   **Server Members Intent** ist standardmäßig ausgeschaltet, damit der Bot auch
-   ohne Freischaltung im Developer Portal startet. Ohne ihn kann die Teamliste
-   nur bereits gecachte Mitglieder anzeigen. Für die vollständige Teamliste
-   aktiviere ihn unter **Bot → Privileged Gateway Intents** und setze danach
-   `DISCORD_MEMBERS_INTENT=true` in Railway. Aktiviere die Variable nicht, bevor
-   der Intent im Portal eingeschaltet ist. Der privilegierte **Message Content
+   **Read Message History**, **Manage Messages** und **Embed Links**. Aktiviere
+   unter **Bot → Privileged Gateway Intents** den **Server Members Intent**,
+   damit die Teamliste alle Rollenmitglieder abrufen kann. Der Bot fordert diesen
+   Intent standardmäßig an. Wenn er im Developer Portal deaktiviert ist, setze
+   `DISCORD_MEMBERS_INTENT=false` in Railway; dann startet der Bot ohne ihn, aber
+   die Teamliste kann unvollständig sein. Der privilegierte **Message Content
    Intent** muss nicht aktiviert werden: Bewerbungsantworten werden ausschließlich
    per DM verarbeitet. Aktiviere beim Einladen die Scopes `bot` und
    `applications.commands`.
@@ -119,7 +118,7 @@ von Railway bereitgestellten `PORT`. Die öffentliche Website ist standardmäßi
    | `DISCORD_OAUTH_ENCRYPTION_KEY` | Fernet-Schlüssel zum Verschlüsseln von OAuth-Refresh-Tokens |
    | `DATABASE_PATH` | `/data/tickets.sqlite3` wenn das Railway-Volume unter `/data` gemountet ist |
    | `VERIFICATION_DATABASE_PATH` | `/data/verification.sqlite3` für die separate Verify-Datenbank |
-   | `DISCORD_MEMBERS_INTENT` | Optional: `true` nur wenn der Server Members Intent im Developer Portal aktiviert ist; sonst weglassen |
+   | `DISCORD_MEMBERS_INTENT` | Standardmäßig `true`; nur bei deaktiviertem Server Members Intent auf `false` setzen |
 
    Erzeuge die beiden geheimen Werte lokal (nicht in GitHub committen):
 
