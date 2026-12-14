@@ -1563,8 +1563,17 @@ class VerificationPanelView(NeroxView):
 class NeroxBot(discord.Client):
     def __init__(self) -> None:
         intents = discord.Intents.default()
-        intents.members = True
+        members_intent_enabled = os.getenv(
+            "DISCORD_MEMBERS_INTENT", ""
+        ).strip().casefold() in {"1", "true", "yes", "on"}
+        intents.members = members_intent_enabled
         super().__init__(intents=intents)
+        self.members_intent_enabled = members_intent_enabled
+        if not members_intent_enabled:
+            logger.warning(
+                "Server Members Intent ist deaktiviert; die Teamliste kann "
+                "nur gecachte Mitglieder anzeigen."
+            )
         self.tree = NeroxCommandTree(self)
         self.panel_view = TicketPanel(self)
         self.legacy_panel_view = LegacyTicketPanel(self)
@@ -2797,11 +2806,18 @@ class NeroxBot(discord.Client):
             if self.maintenance_mode
             else ""
         )
+        member_cache_note = (
+            ""
+            if self.members_intent_enabled
+            else "\n\n⚠️ **Unvollständige Mitgliederliste:** Für alle Mitglieder "
+            "aktiviere den Server Members Intent im Discord Developer Portal und "
+            "setze `DISCORD_MEMBERS_INTENT=true`."
+        )
         embed = discord.Embed(
             title="👥 Nerox SMP – Teamliste",
             description=(
                 "Aktuelle Mitglieder nach Team-Rolle. Diese Liste wird automatisch "
-                f"jede Minute aktualisiert.{maintenance_note}"
+                f"jede Minute aktualisiert.{maintenance_note}{member_cache_note}"
             ),
             color=discord.Color.from_rgb(32, 32, 32),
             timestamp=discord.utils.utcnow(),
@@ -2863,7 +2879,7 @@ class NeroxBot(discord.Client):
                 raise RuntimeError("Der konfigurierte Teamlisten-Kanal ist kein Textkanal.")
 
             guild = channel.guild
-            if not guild.chunked:
+            if self.members_intent_enabled and not guild.chunked:
                 await guild.chunk(cache=True)
 
             embed = self.build_team_panel_embed(guild)

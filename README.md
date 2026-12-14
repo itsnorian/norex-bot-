@@ -9,12 +9,16 @@ funktionieren.
 1. Installiere Python 3.10 oder neuer.
 2. Erstelle im Discord Developer Portal einen Bot und aktiviere ihn mit den
    Berechtigungen **Manage Channels**, **View Channels**, **Send Messages**,
-   **Read Message History**, **Manage Messages** und **Embed Links**. Aktiviere
-   unter **Bot → Privileged Gateway Intents** den **Server Members Intent**:
-   nur damit kann die Teamliste alle Mitglieder ihrer Rollen vollständig laden.
-   Der privilegierte **Message Content Intent** muss nicht aktiviert werden:
-   Bewerbungsantworten werden ausschließlich per DM verarbeitet. Aktiviere beim
-   Einladen die Scopes `bot` und `applications.commands`.
+   **Read Message History**, **Manage Messages** und **Embed Links**. Der
+   **Server Members Intent** ist standardmäßig ausgeschaltet, damit der Bot auch
+   ohne Freischaltung im Developer Portal startet. Ohne ihn kann die Teamliste
+   nur bereits gecachte Mitglieder anzeigen. Für die vollständige Teamliste
+   aktiviere ihn unter **Bot → Privileged Gateway Intents** und setze danach
+   `DISCORD_MEMBERS_INTENT=true` in Railway. Aktiviere die Variable nicht, bevor
+   der Intent im Portal eingeschaltet ist. Der privilegierte **Message Content
+   Intent** muss nicht aktiviert werden: Bewerbungsantworten werden ausschließlich
+   per DM verarbeitet. Aktiviere beim Einladen die Scopes `bot` und
+   `applications.commands`.
 3. Benenne den Bot im Developer Portal `nerox | bot` und lade ihn auf den Nerox-SMP-Server ein.
 4. Erstelle eine `.env`-Datei neben `bot.py` und trage dort
    `DISCORD_TOKEN=DEIN_NEUER_TOKEN` ein. Die vorhandene Token-Datei wird nicht
@@ -115,6 +119,7 @@ von Railway bereitgestellten `PORT`. Die öffentliche Website ist standardmäßi
    | `DISCORD_OAUTH_ENCRYPTION_KEY` | Fernet-Schlüssel zum Verschlüsseln von OAuth-Refresh-Tokens |
    | `DATABASE_PATH` | `/data/tickets.sqlite3` wenn das Railway-Volume unter `/data` gemountet ist |
    | `VERIFICATION_DATABASE_PATH` | `/data/verification.sqlite3` für die separate Verify-Datenbank |
+   | `DISCORD_MEMBERS_INTENT` | Optional: `true` nur wenn der Server Members Intent im Developer Portal aktiviert ist; sonst weglassen |
 
    Erzeuge die beiden geheimen Werte lokal (nicht in GitHub committen):
 
