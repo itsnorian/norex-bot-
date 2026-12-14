@@ -671,7 +671,7 @@ async def delete_recent_messages(
                 if wait > 0:
                     await asyncio.sleep(wait)
             if len(batch) == 1:
-                await batch[0].delete(reason="Administrator used /clear")
+                await batch[0].delete()
             else:
                 await channel.delete_messages(batch, reason="Administrator used /clear")
             deleted += len(batch)
@@ -2097,9 +2097,7 @@ class NeroxBot(discord.Client):
                             for old_embed in old_message.embeds
                         )
                     ):
-                        await old_message.delete(
-                            reason="Veraltetes Bewerbungs-Panel beim Bot-Update entfernt"
-                        )
+                        await old_message.delete()
             except discord.HTTPException:
                 logger.exception(
                     "Alte Bewerbungs-Panels in Kanal %s konnten nicht bereinigt werden",
@@ -2663,9 +2661,7 @@ class NeroxBot(discord.Client):
             if old_message.id == message.id:
                 continue
             try:
-                await old_message.delete(
-                    reason="Veraltetes Verify-Panel beim Bot-Update entfernt"
-                )
+                await old_message.delete()
             except discord.HTTPException:
                 logger.exception(
                     "Altes Verify-Panel %s konnte nicht gelöscht werden. "
@@ -2781,9 +2777,7 @@ class NeroxBot(discord.Client):
             if old_message.id == message.id:
                 continue
             try:
-                await old_message.delete(
-                    reason="Ticket-Panel beim Bot-Update erneuert"
-                )
+                await old_message.delete()
             except discord.HTTPException:
                 logger.exception(
                     "Altes Ticket-Panel %s konnte nicht gelöscht werden. "
@@ -2908,9 +2902,7 @@ class NeroxBot(discord.Client):
                 if old_message.id == message.id:
                     continue
                 try:
-                    await old_message.delete(
-                        reason="Teamlisten-Panel beim Bot-Neustart erneuert"
-                    )
+                    await old_message.delete()
                 except discord.HTTPException:
                     logger.exception(
                         "Altes Teamlisten-Panel %s konnte nicht gelöscht werden. "
@@ -3268,6 +3260,49 @@ async def ticket_panel(interaction: discord.Interaction) -> None:
 
 
 @bot.tree.command(
+    name="teamlist-panel",
+    description="Erstellt das Teamlisten-Panel neu und startet die Aktualisierung.",
+)
+async def teamlist_panel(interaction: discord.Interaction) -> None:
+    if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+        await interaction.response.send_message(
+            "Nur das Nerox-SMP-Team darf das Teamlisten-Panel verwalten.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        channel = await bot.ensure_team_panel(recreate=True)
+    except (
+        discord.HTTPException,
+        RuntimeError,
+        sqlite3.Error,
+        ValueError,
+        asyncio.TimeoutError,
+    ) as error:
+        logger.exception("Teamlisten-Panel konnte nicht neu erstellt werden")
+        await interaction.followup.send(
+            "❌ Das Teamlisten-Panel konnte nicht erstellt werden. "
+            f"Prüfe Kanal-ID, Bot-Rechte und Server Members Intent. Fehler: {error}",
+            ephemeral=True,
+        )
+        return
+
+    bot._team_panel_ready = True
+    if bot._team_panel_task is None or bot._team_panel_task.done():
+        bot._team_panel_task = asyncio.create_task(
+            bot._update_team_panel_periodically(),
+            name="team-panel-updater",
+        )
+    await interaction.followup.send(
+        f"✅ Teamlisten-Panel wurde in {channel.mention} neu gesendet. "
+        "Die alte Nachricht wurde entfernt; Updates erfolgen danach minütlich.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(
     name="bewerbungs-panel",
     description="Erstellt oder aktualisiert das Bewerbungs-Panel im Bewerbungs-Kanal.",
 )
@@ -3418,7 +3453,13 @@ async def refresh_panels(interaction: discord.Interaction) -> None:
     for label, channel_id, setup_panel in tasks:
         try:
             channel = await setup_panel()
-        except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError) as error:
+        except (
+            discord.HTTPException,
+            RuntimeError,
+            sqlite3.Error,
+            ValueError,
+            asyncio.TimeoutError,
+        ) as error:
             logger.exception(
                 "%s-Panel konnte durch /panels-aktualisieren nicht aktualisiert "
                 "werden (Kanal %s)",

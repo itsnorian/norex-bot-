@@ -42,8 +42,10 @@ wenn der Discord-Gateway verbunden ist.
 
 - `/panels-aktualisieren` - aktualisiert Ticket-, Bewerbungs-, Verify- und
   Teamlisten-Panel.
-- Teamlisten-Panel in Kanal `1580277832142299186` - listet die Mitglieder der
-  konfigurierten Team-Rollen und aktualisiert seine bestehende Nachricht jede Minute.
+- `/teamlist-panel` - sendet das Teamlisten-Panel im Kanal
+  `1580277832142299186` neu und entfernt das vorherige.
+- Das Teamlisten-Panel listet die Mitglieder der konfigurierten Team-Rollen und
+  aktualisiert dieselbe Nachricht jede Minute.
 - `/ticket-panel` - aktualisiert das Ticket-Panel.
 - `/bewerbungs-panel` - aktualisiert das Bewerbungs-Panel im Bewerbungs-Kanal.
 - `/verify-panel` - aktualisiert das Verify-Panel im Verify-Kanal.
