@@ -9,8 +9,10 @@ funktionieren.
 1. Installiere Python 3.10 oder neuer.
 2. Erstelle im Discord Developer Portal einen Bot und aktiviere ihn mit den
    Berechtigungen **Manage Channels**, **View Channels**, **Send Messages**,
-   **Read Message History**, **Manage Messages** und **Embed Links**. Ein
-   privilegierter **Message Content Intent** muss nicht aktiviert werden:
+   **Read Message History**, **Manage Messages** und **Embed Links**. Aktiviere
+   unter **Bot → Privileged Gateway Intents** den **Server Members Intent**:
+   nur damit kann die Teamliste alle Mitglieder ihrer Rollen vollständig laden.
+   Der privilegierte **Message Content Intent** muss nicht aktiviert werden:
    Bewerbungsantworten werden ausschließlich per DM verarbeitet. Aktiviere beim
    Einladen die Scopes `bot` und `applications.commands`.
 3. Benenne den Bot im Developer Portal `nerox | bot` und lade ihn auf den Nerox-SMP-Server ein.
@@ -38,17 +40,37 @@ wenn der Discord-Gateway verbunden ist.
 
 ## Slash-Befehle
 
-- `/panels-aktualisieren` - aktualisiert Ticket-, Bewerbungs- und Verify-Panel.
+- `/panels-aktualisieren` - aktualisiert Ticket-, Bewerbungs-, Verify- und
+  Teamlisten-Panel.
+- Teamlisten-Panel in Kanal `1580277832142299186` - listet die Mitglieder der
+  konfigurierten Team-Rollen und aktualisiert seine bestehende Nachricht jede Minute.
 - `/ticket-panel` - aktualisiert das Ticket-Panel.
 - `/bewerbungs-panel` - aktualisiert das Bewerbungs-Panel im Bewerbungs-Kanal.
 - `/verify-panel` - aktualisiert das Verify-Panel im Verify-Kanal.
 - `/bewerbungen-senden` - stellt gespeicherte Bewerbungen erneut zu.
 - `/clear` - löscht bis zu 1000 aktuelle Nachrichten.
 - `/pull` - holt ein verifiziertes Mitglied zurück (nur für die Besitzer-ID).
+- `/data-save` - erstellt ein privates Backup aller Bot-Datenbanken (nur für die
+  Besitzer-ID).
+- `/data-restore backup:...` - stellt ein Backup wieder her (nur für die
+  Besitzer-ID).
 - `/befehle-sync` - synchronisiert Slash-Befehle erneut (nur für die Besitzer-ID).
 - `/wartungsarbeit on` und `/wartungsarbeit off` - schalten den Wartungsmodus
   (nur für die Besitzer-ID). Befehle, Button-Aktionen und laufende Bewerbungen
   werden pausiert; der Verify-Website-Link wird währenddessen deaktiviert.
+
+`/data-save` sendet dem Bot-Besitzer als private Discord-Antwort eine ZIP-Datei
+mit der Ticket-/Bewerbungsdatenbank und der Verify-Datenbank. Lade sie herunter
+und speichere sie außerhalb von Railway, zum Beispiel auf deinem eigenen Gerät.
+Wenn ein Railway-Service oder Volume gelöscht wurde, kannst du den Bot mit
+denselben Datenbankpfaden neu starten und danach die Datei mit
+`/data-restore backup:<Datei>` hochladen. Die Wiederherstellung ersetzt den
+aktuellen Inhalt beider Datenbanken. Das Archiv enthält private Bewerbungsdaten
+und verschlüsselte OAuth-Tokens und muss vertraulich aufbewahrt werden. Damit
+`/pull` nach einer Wiederherstellung funktioniert, muss in Railway derselbe
+`DISCORD_OAUTH_ENCRYPTION_KEY` wie beim Erstellen des Backups gesetzt sein.
+`/data-save` regelmäßig auszuführen ersetzt kein Railway-Volume für den normalen
+Betrieb; es ist eine zusätzliche externe Sicherung.
 
 Der Slash-Sync kopiert die registrierten globalen Befehle vor dem Guild-Sync.
 Bei Sync-Fehlern wiederholt der Bot den Vorgang alle 30 Sekunden und protokolliert
@@ -195,6 +217,10 @@ aktuellen Textkanal erstellen oder dort aktualisieren.
   Nachrichten der letzten 14 Tage; ältere bleiben bestehen.
 - Panel-Nachrichten, Ticketstatus, Bewerbungsfortschritt und Ruf-Cooldown bleiben
   bei Neustarts erhalten.
+- Beim Bot-Start wird eine neue Teamlisten-Nachricht erstellt und die vorherige
+  Bot-Nachricht entfernt. Die Panel-ID ist persistent gespeichert; danach wird
+  dieselbe Nachricht jede Minute bearbeitet. Wartungsmodus wird im Panel angezeigt
+  und bei `/wartungsarbeit on` bzw. `off` sofort aktualisiert.
 
 Die Bot-Rolle muss in der Server-Rollenliste über der Team-Rolle stehen, wenn
 der Bot auf Team-Tickets zugreifen soll. Die in `bot.py` eingetragenen Kanal-,

@@ -1,9 +1,14 @@
 import asyncio
+import io
+import json
 import logging
 import os
 import re
 import sqlite3
+import tempfile
 import time
+import zipfile
+import zlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,6 +31,24 @@ DATABASE_PATH = Path(
 APPLICATION_PANEL_CHANNEL_ID = 1575943639799046144
 APPLICATIONS_CHANNEL_ID = 1580291011723395212
 VERIFICATION_PANEL_CHANNEL_ID = 1580258325134573599
+TEAM_PANEL_CHANNEL_ID = 1580277832142299186
+TEAM_ROLE_IDS = (
+    1575939186370937073,
+    1575939445293715586,
+    1575945326764752948,
+    1579906453341471044,
+    1575947330933497876,
+    1575947440551493678,
+    1575947617438007306,
+    1575947734853361706,
+    1575948144909357290,
+    1575948285515005973,
+    1575948422597316820,
+    1575948557301588199,
+    1580527650638667833,
+)
+TEAM_PANEL_STATE_KEY = "team_panel_message_id"
+TEAM_PANEL_UPDATE_INTERVAL = 60
 STAFF_CALL_INTERVAL = 60 * 60
 INTERACTION_ROUTER_DELAY = 0.25
 APPLICATION_INACTIVITY_TIMEOUT = 5 * 60
@@ -1540,6 +1563,7 @@ class VerificationPanelView(NeroxView):
 class NeroxBot(discord.Client):
     def __init__(self) -> None:
         intents = discord.Intents.default()
+        intents.members = True
         super().__init__(intents=intents)
         self.tree = NeroxCommandTree(self)
         self.panel_view = TicketPanel(self)
@@ -1553,9 +1577,12 @@ class NeroxBot(discord.Client):
         self._ticket_panel_ready = False
         self._application_panel_ready = False
         self._verification_panel_ready = False
+        self._team_panel_ready = False
         self._applications_restored = False
         self._application_timeout_tasks: dict[int, asyncio.Task[None]] = {}
         self._discord_setup_task: asyncio.Task[None] | None = None
+        self._team_panel_task: asyncio.Task[None] | None = None
+        self._team_panel_update_lock = asyncio.Lock()
         self.maintenance_mode = False
         verification_database_path = Path(
             os.getenv(
@@ -1593,6 +1620,13 @@ class NeroxBot(discord.Client):
             except asyncio.CancelledError:
                 pass
             self._discord_setup_task = None
+        if self._team_panel_task is not None:
+            self._team_panel_task.cancel()
+            try:
+                await self._team_panel_task
+            except asyncio.CancelledError:
+                pass
+            self._team_panel_task = None
         try:
             await self.verification.close()
         finally:
@@ -2763,6 +2797,154 @@ class NeroxBot(discord.Client):
         )
         return channel
 
+    def build_team_panel_embed(self, guild: discord.Guild) -> discord.Embed:
+        maintenance_note = (
+            "\n\n🛠️ **Wartungsarbeiten sind aktuell aktiviert.**"
+            if self.maintenance_mode
+            else ""
+        )
+        embed = discord.Embed(
+            title="👥 Nerox SMP – Teamliste",
+            description=(
+                "Aktuelle Mitglieder nach Team-Rolle. Diese Liste wird automatisch "
+                f"jede Minute aktualisiert.{maintenance_note}"
+            ),
+            color=discord.Color.from_rgb(32, 32, 32),
+            timestamp=discord.utils.utcnow(),
+        )
+        remaining_characters = 5600 - len(embed.description or "")
+        per_role_limit = max(
+            64,
+            (remaining_characters - 128 * len(TEAM_ROLE_IDS))
+            // len(TEAM_ROLE_IDS),
+        )
+
+        for role_id in TEAM_ROLE_IDS:
+            role = guild.get_role(role_id)
+            if role is None:
+                embed.add_field(
+                    name=f"Rolle nicht gefunden · {role_id}",
+                    value="Bitte Rollen-ID und Server prüfen.",
+                    inline=False,
+                )
+                continue
+
+            members = sorted(
+                role.members,
+                key=lambda member: (member.display_name.casefold(), member.id),
+            )
+            member_lines = [member.mention for member in members]
+            member_text = "\n".join(member_lines) if member_lines else "Keine Mitglieder"
+            if len(member_text) > per_role_limit:
+                visible_text = member_text[: per_role_limit - 32].rsplit("\n", 1)[0]
+                hidden_count = len(member_lines) - visible_text.count("\n") - 1
+                member_text = f"{visible_text}\n… und {hidden_count} weitere"
+
+            embed.add_field(
+                name=f"{role.name} · {len(members)}",
+                value=member_text,
+                inline=False,
+            )
+
+        embed.set_footer(
+            text="Nerox SMP | Live-Teamliste · Aktualisierung jede Minute"
+        )
+        return embed
+
+    @staticmethod
+    def _is_team_panel_message(message: discord.Message) -> bool:
+        return any(
+            embed.title == "👥 Nerox SMP – Teamliste"
+            and embed.footer.text
+            == "Nerox SMP | Live-Teamliste · Aktualisierung jede Minute"
+            for embed in message.embeds
+        )
+
+    async def ensure_team_panel(self, *, recreate: bool = False) -> discord.TextChannel:
+        async with self._team_panel_update_lock:
+            channel = self.get_channel(TEAM_PANEL_CHANNEL_ID)
+            if channel is None:
+                channel = await self.fetch_channel(TEAM_PANEL_CHANNEL_ID)
+            if not isinstance(channel, discord.TextChannel):
+                raise RuntimeError("Der konfigurierte Teamlisten-Kanal ist kein Textkanal.")
+
+            guild = channel.guild
+            if not guild.chunked:
+                await guild.chunk(cache=True)
+
+            embed = self.build_team_panel_embed(guild)
+            previous_messages: dict[int, discord.Message] = {}
+            message: discord.Message | None = None
+            message_id = store.get_state(TEAM_PANEL_STATE_KEY)
+            if message_id:
+                try:
+                    old_message = await channel.fetch_message(int(message_id))
+                except discord.NotFound:
+                    pass
+                else:
+                    if self.user and old_message.author.id == self.user.id:
+                        previous_messages[old_message.id] = old_message
+                        if not recreate:
+                            message = old_message
+
+            if recreate and self.user:
+                async for old_message in channel.history(limit=100):
+                    if (
+                        old_message.author.id == self.user.id
+                        and self._is_team_panel_message(old_message)
+                    ):
+                        previous_messages[old_message.id] = old_message
+
+            if message is None:
+                message = await channel.send(
+                    embed=embed,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                await message.edit(embed=embed)
+            store.set_state(TEAM_PANEL_STATE_KEY, str(message.id))
+
+            for old_message in previous_messages.values():
+                if old_message.id == message.id:
+                    continue
+                try:
+                    await old_message.delete(
+                        reason="Teamlisten-Panel beim Bot-Neustart erneuert"
+                    )
+                except discord.HTTPException:
+                    logger.exception(
+                        "Altes Teamlisten-Panel %s konnte nicht gelöscht werden. "
+                        "Der Bot benötigt im Teamlisten-Kanal die Berechtigung "
+                        "'Nachrichten verwalten'.",
+                        old_message.id,
+                    )
+
+            logger.info(
+                "Teamliste in Kanal %s aktualisiert (Panel-Nachricht %s, Wartungsmodus=%s)",
+                channel.id,
+                message.id,
+                self.maintenance_mode,
+            )
+            return channel
+
+    async def _update_team_panel_periodically(self) -> None:
+        while not self.is_closed():
+            await asyncio.sleep(TEAM_PANEL_UPDATE_INTERVAL)
+            try:
+                await self.ensure_team_panel()
+            except (
+                discord.HTTPException,
+                RuntimeError,
+                sqlite3.Error,
+                ValueError,
+                asyncio.TimeoutError,
+            ):
+                logger.exception(
+                    "Teamliste konnte nicht aktualisiert werden; nächster Versuch in "
+                    "%s Sekunden",
+                    TEAM_PANEL_UPDATE_INTERVAL,
+                )
+
     async def _sync_commands_for_guilds(self, *, force: bool = False) -> bool:
         commands = self.tree.get_commands()
         if not commands:
@@ -2862,6 +3044,35 @@ class NeroxBot(discord.Client):
                     pending = True
                 else:
                     self._verification_panel_ready = True
+            if not self._team_panel_ready:
+                try:
+                    await self.ensure_team_panel(recreate=True)
+                except (
+                    discord.HTTPException,
+                    RuntimeError,
+                    sqlite3.Error,
+                    ValueError,
+                    asyncio.TimeoutError,
+                ):
+                    logger.exception(
+                        "Teamlisten-Panel in Kanal %s fehlgeschlagen. Prüfe "
+                        "Kanal, Bot-Rechte und den aktivierten Server Members Intent.",
+                        TEAM_PANEL_CHANNEL_ID,
+                    )
+                    pending = True
+                else:
+                    self._team_panel_ready = True
+            if (
+                self._team_panel_ready
+                and (
+                    self._team_panel_task is None
+                    or self._team_panel_task.done()
+                )
+            ):
+                self._team_panel_task = asyncio.create_task(
+                    self._update_team_panel_periodically(),
+                    name="team-panel-updater",
+                )
             if not self._applications_restored:
                 try:
                     await self.restore_applications()
@@ -2900,6 +3111,135 @@ class NeroxBot(discord.Client):
 
 
 bot = NeroxBot()
+
+
+def _backup_database(source_path: Path, destination_path: Path) -> None:
+    source = sqlite3.connect(source_path, timeout=10)
+    try:
+        destination = sqlite3.connect(destination_path, timeout=10)
+        try:
+            source.backup(destination)
+        finally:
+            destination.close()
+    finally:
+        source.close()
+
+
+def _data_database_paths() -> dict[str, Path]:
+    paths = {
+        "tickets.sqlite3": DATABASE_PATH,
+        "verification.sqlite3": bot.verification.database_path,
+    }
+    if len({path.resolve() for path in paths.values()}) != len(paths):
+        raise ValueError("Die Ticket- und Verify-Datenbank müssen getrennte Dateien sein.")
+    return paths
+
+
+def _create_data_backup() -> io.BytesIO:
+    database_paths = _data_database_paths()
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        temporary_path = Path(temporary_directory)
+        snapshots: dict[str, Path] = {}
+        for filename, source_path in database_paths.items():
+            if not source_path.is_file():
+                raise FileNotFoundError(f"Datenbank nicht gefunden: {source_path}")
+            snapshot_path = temporary_path / filename
+            _backup_database(source_path, snapshot_path)
+            snapshots[filename] = snapshot_path
+
+        backup = io.BytesIO()
+        with zipfile.ZipFile(
+            backup, mode="w", compression=zipfile.ZIP_DEFLATED
+        ) as archive:
+            for filename, snapshot_path in snapshots.items():
+                archive.write(snapshot_path, arcname=filename)
+            archive.writestr(
+                "manifest.json",
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "created_at": datetime.now().astimezone().isoformat(),
+                    },
+                    ensure_ascii=True,
+                ),
+            )
+        backup.seek(0)
+        return backup
+
+
+def _validate_backup_database(path: Path, required_tables: set[str]) -> None:
+    connection = sqlite3.connect(path, timeout=10)
+    try:
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()
+        if integrity is None or integrity[0] != "ok":
+            raise ValueError(f"Die Datenbank {path.name} ist beschädigt.")
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if not required_tables.issubset(tables):
+            raise ValueError(f"Die Datenbank {path.name} ist unvollständig.")
+    finally:
+        connection.close()
+
+
+def _restore_data_backup(backup_data: bytes) -> None:
+    database_paths = _data_database_paths()
+    maximum_uncompressed_size = 200 * 1024 * 1024
+    expected_names = {
+        "tickets.sqlite3",
+        "verification.sqlite3",
+        "manifest.json",
+    }
+    with zipfile.ZipFile(io.BytesIO(backup_data)) as archive:
+        names = archive.namelist()
+        if len(names) != len(expected_names) or set(names) != expected_names:
+            raise ValueError("Das Backup enthält nicht die erwarteten Dateien.")
+        archive_entries = archive.infolist()
+        if any(
+            item.flag_bits & 1
+            or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+            for item in archive_entries
+        ):
+            raise ValueError("Das Backup verwendet ein ungültiges ZIP-Format.")
+        if sum(item.file_size for item in archive_entries) > maximum_uncompressed_size:
+            raise ValueError("Das Backup ist zu groß.")
+        try:
+            manifest = json.loads(archive.read("manifest.json"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError("Die Backup-Beschreibung ist ungültig.") from error
+        if not isinstance(manifest, dict) or manifest.get("format_version") != 1:
+            raise ValueError("Dieses Backup-Format wird nicht unterstützt.")
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temporary_path = Path(temporary_directory)
+            snapshots: dict[str, Path] = {}
+            for filename, required_tables in (
+                (
+                    "tickets.sqlite3",
+                    {
+                        "app_state",
+                        "tickets",
+                        "applications",
+                        "application_answers",
+                        "application_review_posts",
+                    },
+                ),
+                (
+                    "verification.sqlite3",
+                    {"verified_oauth_users", "verification_state"},
+                ),
+            ):
+                snapshot_path = temporary_path / filename
+                snapshot_path.write_bytes(archive.read(filename))
+                _validate_backup_database(snapshot_path, required_tables)
+                snapshots[filename] = snapshot_path
+
+            for filename, destination_path in database_paths.items():
+                destination_path.parent.mkdir(parents=True, exist_ok=True)
+                _backup_database(snapshots[filename], destination_path)
 
 
 @bot.tree.command(
@@ -3052,7 +3392,7 @@ async def retry_applications(interaction: discord.Interaction) -> None:
 
 @bot.tree.command(
     name="panels-aktualisieren",
-    description="Erstellt oder aktualisiert Ticket-, Bewerbungs- und Verify-Panel.",
+    description="Aktualisiert Ticket-, Bewerbungs-, Verify- und Teamlisten-Panel.",
 )
 @app_commands.default_permissions(administrator=True)
 async def refresh_panels(interaction: discord.Interaction) -> None:
@@ -3072,6 +3412,7 @@ async def refresh_panels(interaction: discord.Interaction) -> None:
         ("Ticket", PANEL_CHANNEL_ID, bot.ensure_panel),
         ("Bewerbung", APPLICATION_PANEL_CHANNEL_ID, bot.ensure_application_panel),
         ("Verify", VERIFICATION_PANEL_CHANNEL_ID, bot.ensure_verification_panel),
+        ("Teamliste", TEAM_PANEL_CHANNEL_ID, bot.ensure_team_panel),
     )
     results: list[str] = []
     for label, channel_id, setup_panel in tasks:
@@ -3091,8 +3432,15 @@ async def refresh_panels(interaction: discord.Interaction) -> None:
                 bot._ticket_panel_ready = True
             elif label == "Bewerbung":
                 bot._application_panel_ready = True
-            else:
+            elif label == "Verify":
                 bot._verification_panel_ready = True
+            else:
+                bot._team_panel_ready = True
+                if bot._team_panel_task is None or bot._team_panel_task.done():
+                    bot._team_panel_task = asyncio.create_task(
+                        bot._update_team_panel_periodically(),
+                        name="team-panel-updater",
+                    )
 
     await interaction.followup.send("\n".join(results), ephemeral=True)
 
@@ -3223,6 +3571,98 @@ async def pull_member(
 
 
 @bot.tree.command(
+    name="data-save",
+    description="Erstellt ein privates Backup aller Bot-Datenbanken.",
+)
+async def data_save(interaction: discord.Interaction) -> None:
+    if interaction.user.id != BOT_OWNER_ID:
+        await interaction.response.send_message(
+            "Du darfst diesen Befehl nicht verwenden.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        backup = await asyncio.to_thread(_create_data_backup)
+    except (OSError, sqlite3.Error, ValueError):
+        logger.exception("Datenbank-Backup konnte nicht erstellt werden")
+        await interaction.followup.send(
+            "❌ Das Backup konnte nicht erstellt werden. Prüfe die Railway-Logs.",
+            ephemeral=True,
+        )
+        return
+
+    filename = f"nerox-data-backup-{datetime.now():%Y%m%d-%H%M%S}.zip"
+    try:
+        await interaction.followup.send(
+            "✅ Dein privates Backup enthält Tickets, Bewerbungen und Verify-/"
+            "`/pull`-Daten. Lade die Datei herunter und bewahre sie sicher auf.",
+            file=discord.File(backup, filename=filename),
+            ephemeral=True,
+        )
+    except discord.HTTPException:
+        logger.exception("Discord konnte das Datenbank-Backup nicht hochladen")
+        await interaction.followup.send(
+            "❌ Discord konnte die Backup-Datei nicht senden. Sie könnte zu groß "
+            "sein; prüfe die Dateigröße und die Railway-Logs.",
+            ephemeral=True,
+        )
+
+
+@bot.tree.command(
+    name="data-restore",
+    description="Stellt Bot-Daten aus einem /data-save-Backup wieder her.",
+)
+@app_commands.describe(backup="Die ZIP-Datei, die /data-save erstellt hat")
+async def data_restore(
+    interaction: discord.Interaction,
+    backup: discord.Attachment,
+) -> None:
+    if interaction.user.id != BOT_OWNER_ID:
+        await interaction.response.send_message(
+            "Du darfst diesen Befehl nicht verwenden.",
+            ephemeral=True,
+        )
+        return
+    if backup.size > 200 * 1024 * 1024:
+        await interaction.response.send_message(
+            "Das Backup ist zu groß. Erlaubt sind höchstens 200 MB.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        backup_data = await backup.read()
+        await asyncio.to_thread(_restore_data_backup, backup_data)
+    except (
+        discord.HTTPException,
+        OSError,
+        sqlite3.Error,
+        ValueError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        EOFError,
+        zlib.error,
+    ):
+        logger.exception("Datenbank-Backup konnte nicht wiederhergestellt werden")
+        await interaction.followup.send(
+            "❌ Das Backup konnte nicht wiederhergestellt werden. Die Datei muss "
+            "unverändert von `/data-save` stammen. Prüfe die Railway-Logs.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.followup.send(
+        "✅ Tickets, Bewerbungen und Verify-/`/pull`-Daten wurden aus dem Backup "
+        "wiederhergestellt. Für `/pull` muss in Railway derselbe "
+        "`DISCORD_OAUTH_ENCRYPTION_KEY` wie beim Erstellen des Backups gesetzt sein.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(
     name="befehle-sync",
     description="Erzwingt eine erneute Synchronisierung der Server-Befehle.",
 )
@@ -3285,9 +3725,17 @@ async def maintenance_on(interaction: discord.Interaction) -> None:
             ephemeral=True,
         )
         return
+    try:
+        await bot.ensure_team_panel()
+    except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+        logger.exception("Teamliste konnte nicht auf Wartungsmodus aktualisiert werden")
+        team_panel_notice = " Die Teamliste aktualisiert ihren Wartungshinweis beim nächsten Versuch."
+    else:
+        team_panel_notice = " Die Teamliste zeigt den Wartungsstatus."
     await interaction.response.send_message(
         "🛠️ Wartungsmodus ist **aktiv**. Befehle und Panel-Aktionen sind für "
-        "alle außer dir gesperrt. Der Website-Button im Verify-Panel ist deaktiviert.",
+        "alle außer dir gesperrt. Der Website-Button im Verify-Panel ist deaktiviert."
+        + team_panel_notice,
         ephemeral=True,
     )
 
@@ -3314,9 +3762,16 @@ async def maintenance_off(interaction: discord.Interaction) -> None:
             ephemeral=True,
         )
         return
+    try:
+        await bot.ensure_team_panel()
+    except (discord.HTTPException, RuntimeError, sqlite3.Error, ValueError):
+        logger.exception("Teamliste konnte nicht nach Wartungsmodus aktualisiert werden")
+        team_panel_notice = " Die Teamliste aktualisiert ihren Wartungshinweis beim nächsten Versuch."
+    else:
+        team_panel_notice = " Die Teamliste zeigt den aktuellen Status."
     await interaction.response.send_message(
         "✅ Wartungsmodus ist **aus**. Befehle, Panel-Aktionen und Verify-Website "
-        "sind wieder verfügbar.",
+        "sind wieder verfügbar." + team_panel_notice,
         ephemeral=True,
     )
 
